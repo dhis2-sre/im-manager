@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/dhis2-sre/im-manager/pkg/model"
+	"github.com/dhis2-sre/im-manager/pkg/stack"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/go-playground/validator/v10"
 )
@@ -13,10 +14,29 @@ import (
 const cnpgMaxClusterNameLength = 50
 
 // longestClusterSuffix follows the instance name in the name of the longest cluster a stack creates,
-// the dhis2-v2 database <name>-<groupID>-dhis2-postgresql. It is the tightest of the limits on names
-// derived from an instance name: every other resource name, label value and helm release name a
-// stack derives leaves more room under its own limit.
-const longestClusterSuffix = "-dhis2-postgresql"
+// today the dhis2-v2 database <name>-<groupID>-dhis2-postgresql. It is the tightest of the limits on
+// names derived from an instance name: every other resource name, label value and helm release name
+// a stack derives leaves more room under its own limit. It is read from the stack definitions, so a
+// stack that gains a longer cluster lowers the limit without a change here.
+var longestClusterSuffix = clusterSuffix(stack.All)
+
+// clusterSuffix returns the longest text the given stacks append to an instance name to name a
+// CloudNativePG cluster.
+func clusterSuffix(stacks []stack.Stack) string {
+	longest := ""
+	for _, s := range stacks {
+		for _, component := range s.Components {
+			cluster, ok := component.(stack.CNPGPostgresComponent)
+			if !ok {
+				continue
+			}
+			if suffix := fmt.Sprintf(cluster.ClusterPattern, ""); len(suffix) > len(longest) {
+				longest = suffix
+			}
+		}
+	}
+	return longest
+}
 
 // maxDeploymentNameLength is the longest name a deployment in the group can have and still deploy.
 // The stacks derive their resource names from the instance name, which carries the group's id, so

@@ -1,10 +1,10 @@
 package instance
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/dhis2-sre/im-manager/pkg/kube"
 	"github.com/dhis2-sre/im-manager/pkg/model"
 	"github.com/dhis2-sre/im-manager/pkg/stack"
 	"github.com/stretchr/testify/assert"
@@ -17,22 +17,18 @@ func TestMaxDeploymentNameLength(t *testing.T) {
 		assert.Equal(t, 28, maxDeploymentNameLength(&model.Group{ID: 1000}))
 	})
 
-	t.Run("NoStackCreatesALongerCluster", func(t *testing.T) {
-		longest := ""
-		for _, s := range stack.All {
-			for _, component := range s.Components {
-				cluster, ok := component.(stack.CNPGPostgresComponent)
-				if !ok {
-					continue
-				}
-				suffix := fmt.Sprintf(cluster.ClusterPattern, "")
-				if len(suffix) > len(longest) {
-					longest = suffix
-				}
-			}
+	t.Run("TakesTheClusterSuffixFromTheStacks", func(t *testing.T) {
+		assert.Equal(t, "-dhis2-postgresql", longestClusterSuffix)
+	})
+
+	t.Run("PicksTheLongestClusterSuffix", func(t *testing.T) {
+		stacks := []stack.Stack{
+			{Name: "short", Components: []kube.Component{stack.CNPGPostgresComponent{ClusterPattern: "%s-db"}}},
+			{Name: "none"},
+			{Name: "long", Components: []kube.Component{stack.CNPGPostgresComponent{ClusterPattern: "%s-a-much-longer-db"}}},
 		}
 
-		assert.Equal(t, longestClusterSuffix, longest)
+		assert.Equal(t, "-a-much-longer-db", clusterSuffix(stacks))
 	})
 }
 
