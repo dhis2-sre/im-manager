@@ -32,7 +32,7 @@ func (h Handler) List(c *gin.Context) {
 	//
 	// List notifications
 	//
-	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it.
+	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it. It is left out when that could not be looked up.
 	//
 	// Security:
 	//	oauth2:
@@ -56,7 +56,11 @@ func (h Handler) List(c *gin.Context) {
 
 	subjects, err := h.service.FindSubjects(ctx, notifications)
 	if err != nil {
-		_ = c.Error(err)
+		// Whether a subject still exists only decides if a notification links to it, so a failed
+		// lookup leaves subjectExists out rather than failing the list. A client reads a missing
+		// subjectExists as true, as it did before the field existed.
+		h.logger.ErrorContext(ctx, "Failed to look up the subjects of notifications", "error", err)
+		c.JSON(http.StatusOK, notifications)
 		return
 	}
 

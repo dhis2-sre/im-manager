@@ -1,6 +1,8 @@
 package notification_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -115,6 +117,26 @@ func TestListSubjectExists(t *testing.T) {
 		return exists
 	}
 
+	t.Run("AFailedLookupStillListsTheNotifications", func(t *testing.T) {
+		user := &model.User{ID: owner.ID, Groups: []model.Group{member}}
+		service := failingSubjects{notification.NewService(notification.NewRepository(db))}
+		h := notification.NewHandler(slog.New(slog.NewTextHandler(os.Stdout, nil)), service)
+		client := inttest.SetupHTTPServer(t, func(engine *gin.Engine) {
+			authenticator := func(c *gin.Context) {
+				c.Request = c.Request.WithContext(model.NewContextWithUser(c.Request.Context(), user))
+			}
+			notification.Routes(engine, authenticator, h)
+		})
+
+		var listed []model.Notification
+		client.GetJSON(t, "/notifications", &listed)
+
+		assert.Len(t, listed, len(notifications), "every notification is still listed")
+		for _, n := range listed {
+			assert.Nil(t, n.SubjectExists, "notification %d leaves subjectExists out", n.ID)
+		}
+	})
+
 	yes, no := new(true), new(false)
 
 	t.Run("MemberAndGroupAdministrator", func(t *testing.T) {
@@ -160,4 +182,13 @@ func TestListSubjectExists(t *testing.T) {
 			"missingId":                nil,
 		}, exists)
 	})
+}
+
+// failingSubjects lists notifications as the service does but fails to look up their subjects.
+type failingSubjects struct {
+	*notification.Service
+}
+
+func (failingSubjects) FindSubjects(context.Context, []model.Notification) (notification.Subjects, error) {
+	return notification.Subjects{}, errors.New("subject lookup failed")
 }

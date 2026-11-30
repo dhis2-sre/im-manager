@@ -11,6 +11,6 @@ type Notification struct {
 	Data      string    `json:"data" gorm:"type:text"`
 	Read      bool      `json:"read"`
 	// SubjectExists reports whether the deployment or database the notification is about still
-	// exists and the requesting user may open it. It is left out for a kind without such a subject.
+	// exists and the requesting user may open it. It is left out for a kind without such a subject, or when it could not be looked up.
 	SubjectExists *bool `json:"subjectExists,omitempty" gorm:"-"`
 }
