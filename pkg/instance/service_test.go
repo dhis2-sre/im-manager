@@ -1,6 +1,7 @@
 package instance
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -53,7 +54,8 @@ func TestResolveParameters(t *testing.T) {
 			"provider": {Name: "provider", Parameters: map[string]stack.StackParameter{"HOST": {}}},
 			"consumer": {Name: "consumer", Parameters: map[string]stack.StackParameter{"HOST": {Consumed: true}}},
 		})
-		service := NewService(nil, nil, nil, stackService, nil, nil, "", kube.NewClients(slog.Default()))
+		var logs bytes.Buffer
+		service := NewService(slog.New(slog.NewTextHandler(&logs, nil)), nil, nil, stackService, nil, nil, "", kube.NewClients(slog.Default()))
 		deployment := &model.Deployment{
 			Instances: []*model.DeploymentInstance{
 				{StackName: "provider", Parameters: map[string]model.DeploymentInstanceParameter{"HOST": {ParameterName: "HOST", Value: "db.svc"}}},
@@ -65,6 +67,7 @@ func TestResolveParameters(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, "db.svc", deployment.Instances[1].Parameters["HOST"].Value, "the provider's value is what the consumer gets")
+		assert.Contains(t, logs.String(), `msg="Ignored consumed parameters supplied by the user" stack=consumer parameters=[HOST]`)
 	})
 
 	t.Run("RejectNonExistingParameter", func(t *testing.T) {

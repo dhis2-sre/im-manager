@@ -145,7 +145,7 @@ func (s Service) validateNewDeployment(deployment *model.Deployment, stacksByNam
 		}
 		stacksByName[instance.StackName] = stack
 
-		instance.Parameters = withoutConsumedParameters(instance.Parameters, stack)
+		instance.Parameters = withoutConsumedParameters(s.logger, instance.Parameters, stack)
 	}
 
 	deploymentGraph, err := s.validateNoCycles(deployment.Instances)
@@ -220,7 +220,7 @@ func (s Service) SaveInstance(ctx context.Context, instance *model.DeploymentIns
 		return err
 	}
 
-	instance.Parameters = withoutConsumedParameters(instance.Parameters, stack)
+	instance.Parameters = withoutConsumedParameters(s.logger, instance.Parameters, stack)
 
 	deployment, err := s.FindDeploymentById(ctx, instance.DeploymentID)
 	if err != nil {
@@ -253,13 +253,21 @@ func (s Service) SaveInstance(ctx context.Context, instance *model.DeploymentIns
 
 // withoutConsumedParameters leaves out the parameters the stack consumes from another instance. Their
 // values are always resolved from the instance providing them, and reads return them, so a client
-// sending back what it read gets the same result as one leaving them out rather than a refusal.
-func withoutConsumedParameters[V any](parameters map[string]V, stack *stack.Stack) map[string]V {
+// sending back what it read gets the same result as one leaving them out rather than a refusal. The
+// ones left out are logged, so a client that sends one expecting it to take effect can be traced.
+func withoutConsumedParameters[V any](logger *slog.Logger, parameters map[string]V, stack *stack.Stack) map[string]V {
 	kept := make(map[string]V, len(parameters))
+	var ignored []string
 	for name, value := range parameters {
-		if !stack.Parameters[name].Consumed {
-			kept[name] = value
+		if stack.Parameters[name].Consumed {
+			ignored = append(ignored, name)
+			continue
 		}
+		kept[name] = value
+	}
+	if len(ignored) > 0 {
+		slices.Sort(ignored)
+		logger.Info("Ignored consumed parameters supplied by the user", "stack", stack.Name, "parameters", ignored)
 	}
 	return kept
 }
@@ -1448,7 +1456,7 @@ func (s Service) UpdateInstanceParameters(ctx context.Context, deploymentId, ins
 		return nil, err
 	}
 
-	parameters = withoutConsumedParameters(parameters, instanceStack)
+	parameters = withoutConsumedParameters(s.logger, parameters, instanceStack)
 
 	if err := s.rejectImmutableParameters(instance, parameters); err != nil {
 		return nil, err

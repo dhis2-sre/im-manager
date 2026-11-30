@@ -254,7 +254,7 @@ func (s Service) applyInstanceEdits(byStack map[string]*model.DeploymentInstance
 		if err != nil {
 			return err
 		}
-		parameters := withoutConsumedParameters(edit.Parameters, instanceStack)
+		parameters := withoutConsumedParameters(s.logger, edit.Parameters, instanceStack)
 
 		if err := s.rejectImmutableParameters(deploymentInstance, parameters); err != nil {
 			return err
@@ -313,7 +313,7 @@ func (s Service) newCompanionInstance(deployment *model.Deployment, host *model.
 	}
 
 	parameters := make(model.DeploymentInstanceParameters, len(edit.Parameters))
-	for name, parameter := range withoutConsumedParameters(edit.Parameters, companionStack) {
+	for name, parameter := range withoutConsumedParameters(s.logger, edit.Parameters, companionStack) {
 		parameters[name] = model.DeploymentInstanceParameter{ParameterName: name, Value: parameter.Value}
 	}
 
