@@ -740,16 +740,17 @@ definitions:
             read:
                 type: boolean
                 x-go-name: Read
-            subjectExists:
-                description: SubjectExists reports whether the deployment or database the notification is about still exists and the requesting user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
+            subjectAccessible:
+                description: SubjectAccessible is false once the deployment or database the notification is about is gone or the user may not open it.
                 type: boolean
-                x-go-name: SubjectExists
+                x-go-name: SubjectAccessible
             userId:
                 format: uint64
                 type: integer
                 x-go-name: UserID
         type: object
-        x-go-package: github.com/dhis2-sre/im-manager/pkg/model
+        x-go-name: NotificationResponse
+        x-go-package: github.com/dhis2-sre/im-manager/pkg/notification
     Operation:
         title: Operation is the name of an action a component supports, as exposed to API clients.
         type: string
@@ -2788,7 +2789,7 @@ paths:
             summary: User details
     /notifications:
         get:
-            description: List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
+            description: List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectAccessible, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
             operationId: listNotifications
             responses:
                 "200":

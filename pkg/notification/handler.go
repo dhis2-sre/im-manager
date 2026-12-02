@@ -26,14 +26,21 @@ type Handler struct {
 	service notificationService
 }
 
-// List notifications. A failed subject lookup only loses subjectExists, which a client then reads
-// as true, so it is logged and the list is still served.
+// swagger:model Notification
+type NotificationResponse struct {
+	model.Notification
+	// SubjectAccessible is false once the deployment or database the notification is about is gone or the user may not open it.
+	SubjectAccessible *bool `json:"subjectAccessible,omitempty"`
+}
+
+// List notifications. A failed subject lookup only loses subjectAccessible, which a client then
+// reads as true, so it is logged and the list is still served.
 func (h Handler) List(c *gin.Context) {
 	// swagger:route GET /notifications listNotifications
 	//
 	// List notifications
 	//
-	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
+	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectAccessible, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
 	//
 	// Security:
 	//	oauth2:
@@ -58,32 +65,32 @@ func (h Handler) List(c *gin.Context) {
 	subjects, err := h.service.FindSubjects(ctx, notifications)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "Failed to look up the subjects of notifications", "error", err)
-		c.JSON(http.StatusOK, notifications)
-		return
+		subjects = Subjects{}
 	}
 
-	for i := range notifications {
-		notifications[i].SubjectExists = subjectExists(user, subjects, notifications[i])
+	response := make([]NotificationResponse, len(notifications))
+	for i, notification := range notifications {
+		response[i] = NotificationResponse{Notification: notification, SubjectAccessible: subjectAccessible(user, subjects, notification)}
 	}
 
-	c.JSON(http.StatusOK, notifications)
+	c.JSON(http.StatusOK, response)
 }
 
-// subjectExists decides access the way GET /deployments/{id} and GET /databases/{id} do, since
+// subjectAccessible decides access the way GET /deployments/{id} and GET /databases/{id} do, since
 // those are what a notification about a deployment or a database leads to.
-func subjectExists(user *model.User, subjects Subjects, notification model.Notification) *bool {
-	var exists bool
+func subjectAccessible(user *model.User, subjects Subjects, notification model.Notification) *bool {
+	var accessible bool
 	switch subject := subjects.byNotification[notification.ID]; subject.kind {
 	case deploymentSubject:
 		deployment, ok := subjects.deployments[subject.id]
-		exists = ok && handler.CanReadDeployment(user, deployment)
+		accessible = ok && handler.CanReadDeployment(user, deployment)
 	case databaseSubject:
 		database, ok := subjects.databases[subject.id]
-		exists = ok && handler.CanAccess(user, database)
+		accessible = ok && handler.CanAccess(user, database)
 	default:
 		return nil
 	}
-	return &exists
+	return &accessible
 }
 
 // MarkRead marks a notification as read

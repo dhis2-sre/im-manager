@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestListSubjectExists(t *testing.T) {
+func TestListSubjectAccessible(t *testing.T) {
 	t.Parallel()
 
 	db := inttest.SetupDB(t)
@@ -100,7 +100,7 @@ func TestListSubjectExists(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	service := notification.NewService(notification.NewRepository(db))
 
-	listAs := func(t *testing.T, user *model.User, handler notification.Handler) ([]model.Notification, int64) {
+	listAs := func(t *testing.T, user *model.User, handler notification.Handler) ([]notification.NotificationResponse, int64) {
 		t.Helper()
 
 		client := inttest.SetupHTTPServer(t, func(engine *gin.Engine) {
@@ -111,7 +111,7 @@ func TestListSubjectExists(t *testing.T) {
 		})
 
 		before := queries.Load()
-		var listed []model.Notification
+		var listed []notification.NotificationResponse
 		client.GetJSON(t, "/notifications", &listed)
 		return listed, queries.Load() - before
 	}
@@ -124,15 +124,15 @@ func TestListSubjectExists(t *testing.T) {
 
 		ids := map[uint]*bool{}
 		for _, notification := range listed {
-			ids[notification.ID] = notification.SubjectExists
+			ids[notification.ID] = notification.SubjectAccessible
 		}
-		exists := map[string]*bool{}
+		accessible := map[string]*bool{}
 		for name, notification := range notifications {
-			subjectExists, ok := ids[notification.ID]
+			subjectAccessible, ok := ids[notification.ID]
 			require.True(t, ok, "notification %q is listed", name)
-			exists[name] = subjectExists
+			accessible[name] = subjectAccessible
 		}
-		return exists
+		return accessible
 	}
 
 	t.Run("OnlyTheKindsOfSubjectsListedAreQueried", func(t *testing.T) {
@@ -140,7 +140,7 @@ func TestListSubjectExists(t *testing.T) {
 
 		listed, queryCount := listAs(t, &model.User{ID: deploymentsOnly.ID, Groups: []model.Group{member}}, handler)
 		require.Len(t, listed, 1)
-		assert.Equal(t, new(true), listed[0].SubjectExists)
+		assert.Equal(t, new(true), listed[0].SubjectAccessible)
 		assert.Equal(t, int64(2), queryCount, "the notifications and the deployments, with no database to look up")
 
 		listed, queryCount = listAs(t, &model.User{ID: withoutNotifications.ID}, handler)
@@ -155,7 +155,7 @@ func TestListSubjectExists(t *testing.T) {
 
 		assert.Len(t, listed, len(notifications), "every notification is still listed")
 		for _, notification := range listed {
-			assert.Nil(t, notification.SubjectExists, "notification %d leaves subjectExists out", notification.ID)
+			assert.Nil(t, notification.SubjectAccessible, "notification %d leaves subjectAccessible out", notification.ID)
 		}
 	})
 
@@ -164,7 +164,7 @@ func TestListSubjectExists(t *testing.T) {
 	t.Run("MemberAndGroupAdministrator", func(t *testing.T) {
 		user := &model.User{ID: owner.ID, Groups: []model.Group{member}, AdminGroups: []model.Group{administered}}
 
-		exists := list(t, user)
+		accessible := list(t, user)
 
 		assert.Equal(t, map[string]*bool{
 			"deploymentInMember":       yes,
@@ -181,13 +181,13 @@ func TestListSubjectExists(t *testing.T) {
 			"malformedData":            nil,
 			"missingId":                nil,
 			"readDeploymentInMember":   yes,
-		}, exists)
+		}, accessible)
 	})
 
 	t.Run("Administrator", func(t *testing.T) {
 		user := &model.User{ID: owner.ID, Groups: []model.Group{administrators}}
 
-		exists := list(t, user)
+		accessible := list(t, user)
 
 		assert.Equal(t, map[string]*bool{
 			"deploymentInMember":       yes,
@@ -204,7 +204,7 @@ func TestListSubjectExists(t *testing.T) {
 			"malformedData":            nil,
 			"missingId":                nil,
 			"readDeploymentInMember":   yes,
-		}, exists)
+		}, accessible)
 	})
 }
 
