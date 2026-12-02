@@ -71,7 +71,7 @@ func toResponseStack(stack Stack) StackResponse {
 	s.Endpoints = stack.Endpoints
 
 	for parameterName, parameter := range stack.Parameters {
-		parameterType, allowedValues := typeOf(parameter.Validator)
+		parameterType, allowedValues := servedTypeAndAllowedValues(parameter.Validator)
 		s.Parameters = append(s.Parameters, StackParameterResponse{
 			ParameterName:   parameterName,
 			DisplayName:     parameter.DisplayName,
@@ -97,14 +97,14 @@ func toResponseStack(stack Stack) StackResponse {
 // parameterTypeBoolean is the type served for a parameter that switches something on or off.
 const parameterTypeBoolean = "boolean"
 
-// typeOf derives the type and allowed values served for a parameter from its validator, so a form
-// offers the values the backend accepts from the one declaration that decides what it accepts.
-func typeOf(validator Validator) (string, []string) {
-	switch v := validator.(type) {
-	case switchValidator:
-		return parameterTypeBoolean, slices.Clone(switchValues)
+// servedTypeAndAllowedValues derives the type and allowed values served for a parameter from its
+// validator, so a form offers the values the backend accepts from the one declaration deciding them.
+func servedTypeAndAllowedValues(validator Validator) (string, []string) {
+	switch validator := validator.(type) {
+	case booleanValidator:
+		return parameterTypeBoolean, slices.Clone(booleanValues)
 	case Choice:
-		return "", slices.Clone(v)
+		return "", slices.Clone(validator)
 	default:
 		return "", nil
 	}

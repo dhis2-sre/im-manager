@@ -255,7 +255,7 @@ const (
 var sameSiteCookies = OneOf(strict, lax, none)
 
 // boolean validates the value is 'true' or 'false', the way every on/off parameter is kept.
-var boolean = switchValidator{}
+var boolean = booleanValidator{}
 
 var imageRepositoryPattern = regexp.MustCompile(`^(ghcr\.io/dhis2/)?[a-z0-9]+([._-][a-z0-9]+)*$`)
 
@@ -276,13 +276,12 @@ type Validator interface {
 // which a client can only check by sending the value.
 type validatorFunc func(value string) error
 
-func (f validatorFunc) Validate(value string) error {
-	return f(value)
+func (validate validatorFunc) Validate(value string) error {
+	return validate(value)
 }
 
-// Choice is a Validator accepting only the values it lists. The stacks API serves them as the
-// parameter's allowed values, so the options a client offers are the values accepted here and the
-// two cannot disagree.
+// Choice is a Validator accepting only the values it lists, which the stacks API serves as the
+// parameter's allowed values.
 type Choice []string
 
 // OneOf creates a Choice of the given validValues, rejecting any other value.
@@ -290,24 +289,22 @@ func OneOf(validValues ...string) Choice {
 	return validValues
 }
 
-func (c Choice) Validate(value string) error {
-	if slices.Contains(c, value) {
+func (choice Choice) Validate(value string) error {
+	if slices.Contains(choice, value) {
 		return nil
 	}
-	return fmt.Errorf("%q is not valid, only %s are allowed", value, quoteStrings(c))
+	return fmt.Errorf("%q is not valid, only %s are allowed", value, quoteStrings(choice))
 }
 
-// switchValues are the values of a parameter that switches something on or off.
-var switchValues = OneOf("true", "false")
+// booleanValues are the values of a parameter that switches something on or off.
+var booleanValues = OneOf("true", "false")
 
-// switchValidator is the Validator of a parameter that switches something on or off. The helmfiles
-// read such a parameter either as a YAML boolean or by comparing it with "true", so a value like
-// "True" would mean on to one and off to the other. The stacks API serves the parameter as a
-// boolean, so a client renders a checkbox, which only ever produces the two values accepted here.
-type switchValidator struct{}
+// booleanValidator is the Validator of a parameter that switches something on or off. The helmfiles
+// read one as a YAML boolean or compare it with "true", so "True" would be on to one and off to the other.
+type booleanValidator struct{}
 
-func (switchValidator) Validate(value string) error {
-	return switchValues.Validate(value)
+func (booleanValidator) Validate(value string) error {
+	return booleanValues.Validate(value)
 }
 
 // quoteStrings quotes values and comma separates them into a joint string.

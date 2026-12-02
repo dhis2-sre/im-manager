@@ -96,9 +96,8 @@ type StackParameter struct {
 	DefaultValue *string `json:"defaultValue,omitempty"`
 	// Consumed signals that this parameter is provided by another stack i.e. one of the stacks required stacks.
 	Consumed bool `json:"consumed"`
-	// Validator ensures that the actual stack parameters are valid according to its rules. A
-	// Choice or the boolean validator also decides the type and allowed values the stacks API
-	// serves, so a form offers exactly the values accepted here.
+	// Validator ensures that the actual stack parameters are valid according to its rules. A Choice
+	// or the boolean validator also decides the type and allowed values the stacks API serves.
 	Validator Validator `json:"-"`
 	// Priority determines the order in which the parameter is shown.
 	Priority  uint `json:"priority"`
@@ -119,12 +118,7 @@ type StackParameter struct {
 	// gates on it, a companion, parameter groups, an endpoint, or nothing a client can show.
 	AddOn bool `json:"addOn,omitempty"`
 	// Primary says a client shows this parameter up front rather than among its group's advanced
-	// settings. Most parameters have a default nobody needs to look at, so advanced is the zero
-	// value and a new parameter lands there until someone decides it belongs up front. A parameter
-	// that has to be filled in, being required with no default, is primary. So is the choice a
-	// conditional group of another group depends on, along with that group's own parameters, since
-	// the group is shown beside the choice rather than tucked away. It is presentation only and
-	// nothing here reads it.
+	// settings, where a new parameter lands until someone marks it. It is presentation only.
 	Primary bool `json:"primary,omitempty"`
 	// Section names the section of the parameter's group it is listed under among the advanced
 	// settings; empty means after the group's sections. A primary parameter has none.

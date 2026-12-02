@@ -342,55 +342,63 @@ func TestResponseServesEndpoints(t *testing.T) {
 // advanced parameter, no section left empty, and every parameter that cannot be tucked away under
 // the advanced settings declared primary.
 func TestParameterLayoutIsConsistent(t *testing.T) {
-	for _, s := range All {
-		used := make(map[string]map[string]bool, len(s.ParameterGroups))
-		for _, group := range s.ParameterGroups {
+	for _, stack := range All {
+		used := make(map[string]map[string]bool, len(stack.ParameterGroups))
+		for _, group := range stack.ParameterGroups {
 			used[group.Name] = make(map[string]bool, len(group.Sections))
 			titles := make(map[string]bool, len(group.Sections))
 			for _, section := range group.Sections {
-				assert.NotEmptyf(t, section.Name, "stack %q group %q declares a section without a name", s.Name, group.Name)
-				assert.NotEmptyf(t, section.Title, "stack %q group %q section %q has no title", s.Name, group.Name, section.Name)
+				assert.NotEmptyf(t, section.Name, "stack %q group %q declares a section without a name", stack.Name, group.Name)
+				assert.NotEmptyf(t, section.Title, "stack %q group %q section %q has no title", stack.Name, group.Name, section.Name)
 				_, declared := used[group.Name][section.Name]
-				assert.Falsef(t, declared, "stack %q group %q declares section %q twice", s.Name, group.Name, section.Name)
-				assert.Falsef(t, titles[section.Title], "stack %q group %q declares two sections titled %q", s.Name, group.Name, section.Title)
+				assert.Falsef(t, declared, "stack %q group %q declares section %q twice", stack.Name, group.Name, section.Name)
+				assert.Falsef(t, titles[section.Title], "stack %q group %q declares two sections titled %q", stack.Name, group.Name, section.Title)
 				used[group.Name][section.Name] = false
 				titles[section.Title] = true
 			}
 		}
 
-		for name, parameter := range s.Parameters {
+		for name, parameter := range stack.Parameters {
 			if parameter.Section != "" {
-				assert.Falsef(t, parameter.Primary, "stack %q parameter %q is primary and in section %q, which only lists advanced parameters", s.Name, name, parameter.Section)
+				assert.Falsef(t, parameter.Primary, "stack %q parameter %q is primary and in section %q, which only lists advanced parameters", stack.Name, name, parameter.Section)
 				_, declared := used[parameter.Group][parameter.Section]
-				assert.Truef(t, declared, "stack %q parameter %q names section %q, which its group %q does not declare", s.Name, name, parameter.Section, parameter.Group)
-				used[parameter.Group][parameter.Section] = true
+				assert.Truef(t, declared, "stack %q parameter %q names section %q, which its group %q does not declare", stack.Name, name, parameter.Section, parameter.Group)
+				if declared {
+					used[parameter.Group][parameter.Section] = true
+				}
 			}
 			if parameter.Required && parameter.DefaultValue == nil && !parameter.Consumed {
-				assert.Truef(t, parameter.Primary, "stack %q parameter %q is required with no default, so it has to be filled in and has to be primary", s.Name, name)
+				assert.Truef(t, parameter.Primary, "stack %q parameter %q is required with no default, so it has to be filled in and has to be primary", stack.Name, name)
 			}
 		}
 
-		// A conditional group is shown beside the choice it depends on when that choice lives in
-		// another group, so the choice and the group's own parameters are up front. An add-on's
-		// switch is offered as something to add instead, and the groups it gates make its own card.
-		for _, group := range s.ParameterGroups {
-			if group.When == nil {
-				continue
-			}
-			choice := s.Parameters[group.When.Parameter]
-			if choice.Group == group.Name || choice.AddOn {
-				continue
-			}
-			assert.Truef(t, choice.Primary, "stack %q parameter %q, which group %q depends on, is not primary", s.Name, group.When.Parameter, group.Name)
-			for name, parameter := range group.Parameters {
-				assert.Truef(t, parameter.Primary, "stack %q parameter %q is not primary, though its group %q is shown beside the choice it depends on", s.Name, name, group.Name)
-			}
-		}
+		assertConditionalGroupsAreUpFront(t, stack)
 
 		for group, sections := range used {
 			for section, hasParameters := range sections {
-				assert.Truef(t, hasParameters, "stack %q group %q section %q has no parameters", s.Name, group, section)
+				assert.Truef(t, hasParameters, "stack %q group %q section %q has no parameters", stack.Name, group, section)
 			}
+		}
+	}
+}
+
+// A conditional group is shown beside the choice it depends on when that choice lives in another
+// group, so the choice and the group's own parameters are up front. An add-on's switch is offered
+// as something to add instead, and the groups it gates make its own card.
+func assertConditionalGroupsAreUpFront(t *testing.T, stack Stack) {
+	t.Helper()
+
+	for _, group := range stack.ParameterGroups {
+		if group.When == nil {
+			continue
+		}
+		choice := stack.Parameters[group.When.Parameter]
+		if choice.Group == group.Name || choice.AddOn {
+			continue
+		}
+		assert.Truef(t, choice.Primary, "stack %q parameter %q, which group %q depends on, is not primary", stack.Name, group.When.Parameter, group.Name)
+		for name, parameter := range group.Parameters {
+			assert.Truef(t, parameter.Primary, "stack %q parameter %q is not primary, though its group %q is shown beside the choice it depends on", stack.Name, name, group.Name)
 		}
 	}
 }
@@ -435,15 +443,15 @@ func layoutOf(response StackResponse) map[string]groupLayout {
 		parameters := byGroup[group.Name]
 		var advanced []sectionLayout
 		for _, section := range group.Sections {
-			advanced = append(advanced, sectionLayout{Title: section.Title, Parameters: names(parameters, func(p StackParameterResponse) bool {
-				return !p.Primary && p.Section == section.Name
+			advanced = append(advanced, sectionLayout{Title: section.Title, Parameters: names(parameters, func(parameter StackParameterResponse) bool {
+				return !parameter.Primary && parameter.Section == section.Name
 			})})
 		}
-		if rest := names(parameters, func(p StackParameterResponse) bool { return !p.Primary && p.Section == "" }); len(rest) > 0 {
+		if rest := names(parameters, func(parameter StackParameterResponse) bool { return !parameter.Primary && parameter.Section == "" }); len(rest) > 0 {
 			advanced = append(advanced, sectionLayout{Parameters: rest})
 		}
 		layout[group.Name] = groupLayout{
-			Primary:  names(parameters, func(p StackParameterResponse) bool { return p.Primary }),
+			Primary:  names(parameters, func(parameter StackParameterResponse) bool { return parameter.Primary }),
 			Advanced: advanced,
 		}
 	}
@@ -452,9 +460,10 @@ func layoutOf(response StackResponse) map[string]groupLayout {
 
 // assert the stacks API serves the form layout the web client used to keep as its own tables of
 // parameter names, so moving those tables here changes nothing a user sees. Parameters of a group
-// shown beside the choice it depends on, such as the file store's, were always all shown.
+// shown beside the choice it depends on, such as the file store's, were always all shown. The add-on
+// switches come after the sections, and a client offers them as tiles rather than as settings.
 func TestResponseServesFormLayout(t *testing.T) {
-	addOns := sectionLayout{Parameters: []string{"DEPLOY_CHAP", "DEPLOY_GLOWROOT", "ENABLE_DORIS", "ENABLE_PGADMIN"}}
+	addOnSwitches := sectionLayout{Parameters: []string{"DEPLOY_CHAP", "DEPLOY_GLOWROOT", "ENABLE_DORIS", "ENABLE_PGADMIN"}}
 
 	assert.Equal(t, map[string]groupLayout{
 		"dhis2": {
@@ -465,8 +474,7 @@ func TestResponseServesFormLayout(t *testing.T) {
 				{"Configuration", []string{"ALLOW_SUSPEND", "CUSTOM_DHIS2_CONFIG", "SAME_SITE_COOKIES"}},
 				{"Google sign-in", []string{"GOOGLE_AUTH_CLIENT_EMAIL", "GOOGLE_AUTH_CLIENT_ID", "GOOGLE_AUTH_PRIVATE_KEY", "GOOGLE_AUTH_PRIVATE_KEY_ID", "GOOGLE_AUTH_PROJECT_ID"}},
 				{"Database migrations", []string{"ENABLE_QUERY_LOGGING", "FLYWAY_MIGRATE_OUT_OF_ORDER", "FLYWAY_REPAIR_BEFORE_MIGRATION"}},
-				// The add-on switches, which a client offers as tiles rather than as settings.
-				addOns,
+				addOnSwitches,
 			},
 		},
 		"db": {
@@ -512,27 +520,40 @@ func TestResponseServesFormLayout(t *testing.T) {
 }
 
 // assert every parameter that switches something on or off is validated as one, which is what has
-// the stacks API serve it as a boolean. A default of 'true' or 'false' is what gives it away.
+// the stacks API serve it as a boolean. Being an add-on or defaulting to 'true' or 'false' gives a
+// switch away, so one that does neither has to be given the validator without this test asking.
 func TestSwitchesAreValidatedAsBooleans(t *testing.T) {
-	for _, s := range All {
-		for name, parameter := range s.Parameters {
-			if parameter.DefaultValue == nil || !slices.Contains(switchValues, *parameter.DefaultValue) {
+	for _, stack := range All {
+		for name, parameter := range stack.Parameters {
+			defaultsToBoolean := parameter.DefaultValue != nil && slices.Contains(booleanValues, *parameter.DefaultValue)
+			if !parameter.AddOn && !defaultsToBoolean {
 				continue
 			}
-			assert.IsTypef(t, switchValidator{}, parameter.Validator, "stack %q parameter %q defaults to %q but is not validated as a boolean", s.Name, name, *parameter.DefaultValue)
+			assert.IsTypef(t, booleanValidator{}, parameter.Validator, "stack %q parameter %q switches something on or off but is not validated as a boolean", stack.Name, name)
 		}
+	}
+}
+
+// assert a switch takes only the two values the helmfiles read the same way, so nothing a form or a
+// pipeline sends can mean on in one place and off in another.
+func TestBooleanValidatorAcceptsOnlyTrueAndFalse(t *testing.T) {
+	for _, valid := range []string{"true", "false"} {
+		assert.NoErrorf(t, boolean.Validate(valid), "%q", valid)
+	}
+	for _, invalid := range []string{"", " ", "True", "FALSE", "1", "0", "yes", "on", " true", "true "} {
+		assert.Errorf(t, boolean.Validate(invalid), "%q", invalid)
 	}
 }
 
 // assert every default passes its parameter's validator, so a form seeded with the defaults is
 // accepted and the allowed values served for a parameter always include its default.
 func TestDefaultValuesAreValid(t *testing.T) {
-	for _, s := range All {
-		for name, parameter := range s.Parameters {
+	for _, stack := range All {
+		for name, parameter := range stack.Parameters {
 			if parameter.Validator == nil || parameter.DefaultValue == nil {
 				continue
 			}
-			assert.NoErrorf(t, parameter.Validator.Validate(*parameter.DefaultValue), "stack %q parameter %q", s.Name, name)
+			assert.NoErrorf(t, parameter.Validator.Validate(*parameter.DefaultValue), "stack %q parameter %q", stack.Name, name)
 		}
 	}
 }
@@ -540,9 +561,9 @@ func TestDefaultValuesAreValid(t *testing.T) {
 // assert the stacks API serves the type and allowed values the web client used to keep as its own
 // lists, and serves them from the validator, so every value offered is one the backend accepts.
 func TestResponseServesTypeAndAllowedValues(t *testing.T) {
-	served := func(s Stack) map[string]StackParameterResponse {
+	served := func(stack Stack) map[string]StackParameterResponse {
 		parameters := make(map[string]StackParameterResponse)
-		for _, parameter := range toResponseStack(s).Parameters {
+		for _, parameter := range toResponseStack(stack).Parameters {
 			parameters[parameter.ParameterName] = parameter
 		}
 		return parameters
@@ -565,15 +586,14 @@ func TestResponseServesTypeAndAllowedValues(t *testing.T) {
 	for _, parameter := range []StackParameterResponse{dhis2["SAME_SITE_COOKIES"], dhis2["IMAGE_REPOSITORY"], dhis2["IMAGE_TAG"], dhis2["DATABASE_ID"]} {
 		assert.Emptyf(t, parameter.Type, "%q", parameter.ParameterName)
 	}
-	// A pattern is no list of values, and an image tag or a database is offered from /integrations.
-	assert.Empty(t, dhis2["IMAGE_REPOSITORY"].AllowedValues)
-	assert.Empty(t, dhis2["IMAGE_TAG"].AllowedValues)
-	assert.Empty(t, dhis2["DATABASE_ID"].AllowedValues)
+	assert.Empty(t, dhis2["IMAGE_REPOSITORY"].AllowedValues, "a pattern is no list of values")
+	assert.Empty(t, dhis2["IMAGE_TAG"].AllowedValues, "an image tag is offered from /integrations")
+	assert.Empty(t, dhis2["DATABASE_ID"].AllowedValues, "a database is offered from /integrations")
 
-	for _, s := range All {
-		for _, parameter := range toResponseStack(s).Parameters {
+	for _, stack := range All {
+		for _, parameter := range toResponseStack(stack).Parameters {
 			for _, value := range parameter.AllowedValues {
-				assert.NoErrorf(t, s.Parameters[parameter.ParameterName].Validator.Validate(value), "stack %q parameter %q", s.Name, parameter.ParameterName)
+				assert.NoErrorf(t, stack.Parameters[parameter.ParameterName].Validator.Validate(value), "stack %q parameter %q", stack.Name, parameter.ParameterName)
 			}
 		}
 	}
