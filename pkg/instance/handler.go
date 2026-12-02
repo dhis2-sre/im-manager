@@ -160,7 +160,7 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 	//	oauth2:
 	//
 	// responses:
-	//	200: Deployment
+	//	201: Deployment
 	//	400: Error
 	//	401: Error
 	//	403: Error
@@ -196,11 +196,6 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 		return
 	}
 
-	if reason := deploymentNameReason(request.Name, group); reason != "" {
-		_ = c.Error(errdef.NewBadRequest("%s", reason))
-		return
-	}
-
 	user, err := handler.GetUserFromContext(ctx)
 	if err != nil {
 		_ = c.Error(err)
@@ -223,6 +218,11 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 	if !canWrite {
 		unauthorized := errdef.NewUnauthorized("write access denied")
 		_ = c.Error(unauthorized)
+		return
+	}
+
+	if reason := deploymentNameReason(request.Name, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
 		return
 	}
 
@@ -556,12 +556,13 @@ type BulkDeploymentNameAvailability struct {
 	Names  []string `json:"names"`
 	Taken  []string `json:"taken"`
 	Reason string   `json:"reason,omitempty"`
-	// MaxCount is the most deployments one bulk deploy creates
+	// MaxCount is the most deployments one bulk deploy creates.
 	MaxCount uint `json:"maxCount"`
 	// FirstAvailable is the first of prefix-1 to prefix-maxCount that is a valid name and free in the group, whatever the count, so a client can suggest a numbered name. It is left out when there is none.
 	FirstAvailable string `json:"firstAvailable,omitempty"`
 }
 
+// BulkDeploymentNameAvailability looks up every name a bulk deploy with the prefix could create at once, so the first free one is found whatever the count.
 func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 	// swagger:route GET /deployments/bulk/availability bulkDeploymentNameAvailability
 	//
@@ -617,7 +618,6 @@ func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 		return
 	}
 
-	// Every name with the prefix a bulk deploy could create is looked up at once, so the first free one is found whatever the count.
 	candidates, err := bulkDeploymentNames(request.Prefix, MaxBulkDeployments)
 	if err != nil {
 		_ = c.Error(err)
@@ -634,15 +634,9 @@ func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 		}
 	}
 
-	response := BulkDeploymentNameAvailability{Names: names, Taken: []string{}, MaxCount: MaxBulkDeployments}
+	response := BulkDeploymentNameAvailability{Names: names, Taken: []string{}, Reason: invalidBulkNamesReason(names, group), MaxCount: MaxBulkDeployments}
 	if index := slices.IndexFunc(candidates, func(name string) bool { return !slices.Contains(takenCandidates, name) }); index != -1 {
 		response.FirstAvailable = candidates[index]
-	}
-
-	if reason := invalidBulkNamesReason(names, group); reason != "" {
-		response.Reason = reason
-		c.JSON(http.StatusOK, response)
-		return
 	}
 
 	for _, name := range names {
@@ -709,7 +703,9 @@ type Parameter struct {
 	Value string `json:"value"`
 }
 
-// Parameters are instance parameter values keyed by name. A parameter the stack consumes from another instance is resolved from that instance, so a value sent for one is ignored.
+// Parameters are instance parameter values keyed by name.
+//
+// A parameter the stack consumes from another instance is resolved from that instance, so a value sent for one is ignored.
 type Parameters map[string]Parameter
 
 type SaveInstanceRequest struct {

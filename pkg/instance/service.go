@@ -127,49 +127,56 @@ func (s Service) TakenDeploymentNames(ctx context.Context, groupName string, nam
 // SaveDeployments validates the deployments' instances the way SaveInstance does and creates them all in one transaction.
 func (s Service) SaveDeployments(ctx context.Context, groupName string, deployments []*model.Deployment) error {
 	stacksByName := map[string]*stack.Stack{}
+	ignored := map[string][]string{}
 	for _, deployment := range deployments {
-		if err := s.validateNewDeployment(deployment, stacksByName); err != nil {
+		ignoredOfDeployment, err := s.validateNewDeployment(deployment, stacksByName)
+		if err != nil {
 			return err
 		}
+		for stackName, names := range ignoredOfDeployment {
+			ignored[stackName] = append(ignored[stackName], names...)
+		}
+	}
+	for stackName, names := range ignored {
+		s.logIgnoredConsumedParameters(ctx, stackName, names)
 	}
 
 	return s.instanceRepository.SaveDeployments(ctx, groupName, deployments, stacksByName)
 }
 
-// validateNewDeployment validates the instances of a deployment that is not saved yet and adds their stacks to stacksByName.
-func (s Service) validateNewDeployment(deployment *model.Deployment, stacksByName map[string]*stack.Stack) error {
+// validateNewDeployment validates the instances of a deployment that is not saved yet, adds their stacks to stacksByName and returns the consumed parameters it left out by stack.
+// A consumer takes the value its provider holds once the provider's defaults are filled in, so providers are resolved first whatever order the instances were given in, which the deployment keeps.
+func (s Service) validateNewDeployment(deployment *model.Deployment, stacksByName map[string]*stack.Stack) (map[string][]string, error) {
+	ignored := map[string][]string{}
 	for _, instance := range deployment.Instances {
 		stack, err := s.stackService.Find(instance.StackName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		stacksByName[instance.StackName] = stack
 
-		instance.Parameters = withoutConsumedParameters(s.logger, instance.Parameters, stack)
+		instance.Parameters, ignored[instance.StackName] = withoutConsumedParameters(instance.Parameters, stack)
 	}
 
 	deploymentGraph, err := s.validateNoCycles(deployment.Instances)
 	if err != nil {
-		return errdef.NewBadRequest("failed to validate instance: %v", err)
+		return nil, errdef.NewBadRequest("failed to validate instance: %v", err)
 	}
 
-	// A consumer takes the value its provider holds once the provider's defaults are filled in, so
-	// providers are resolved first whatever order the instances were given in. The deployment keeps
-	// that order.
-	order, err := deploymentOrder(deployment, deploymentGraph)
+	providersFirst, err := deploymentOrder(deployment, deploymentGraph)
 	if err != nil {
-		return errdef.NewBadRequest("failed to validate instance: %v", err)
+		return nil, errdef.NewBadRequest("failed to validate instance: %v", err)
 	}
-	if err := s.resolveParameters(&model.Deployment{Instances: order}); err != nil {
-		return errdef.NewBadRequest("failed to resolve parameters: %v", err)
+	if err := s.resolveParameters(&model.Deployment{Instances: providersFirst}); err != nil {
+		return nil, errdef.NewBadRequest("failed to resolve parameters: %v", err)
 	}
 
 	for _, instance := range deployment.Instances {
 		if err := rejectMissingRequiredParameters(instance, stacksByName[instance.StackName]); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return ignored, nil
 }
 
 func (s Service) FindDeploymentById(ctx context.Context, id uint) (*model.Deployment, error) {
@@ -220,7 +227,9 @@ func (s Service) SaveInstance(ctx context.Context, instance *model.DeploymentIns
 		return err
 	}
 
-	instance.Parameters = withoutConsumedParameters(s.logger, instance.Parameters, stack)
+	var ignored []string
+	instance.Parameters, ignored = withoutConsumedParameters(instance.Parameters, stack)
+	s.logIgnoredConsumedParameters(ctx, stack.Name, ignored)
 
 	deployment, err := s.FindDeploymentById(ctx, instance.DeploymentID)
 	if err != nil {
@@ -251,13 +260,10 @@ func (s Service) SaveInstance(ctx context.Context, instance *model.DeploymentIns
 	return s.instanceRepository.SaveInstance(ctx, instance, stack)
 }
 
-// withoutConsumedParameters leaves out the parameters the stack consumes from another instance. Their
-// values are always resolved from the instance providing them, and reads return them, so a client
-// sending back what it read gets the same result as one leaving them out rather than a refusal. The
-// ones left out are logged, so a client that sends one expecting it to take effect can be traced.
-func withoutConsumedParameters[V any](logger *slog.Logger, parameters map[string]V, stack *stack.Stack) map[string]V {
-	kept := make(map[string]V, len(parameters))
-	var ignored []string
+// withoutConsumedParameters leaves out the parameters the stack consumes from another instance and names them.
+// Their values are always resolved from the instance providing them, and reads return them, so a client sending back what it read gets the same result as one leaving them out.
+func withoutConsumedParameters[V any](parameters map[string]V, stack *stack.Stack) (kept map[string]V, ignored []string) {
+	kept = make(map[string]V, len(parameters))
 	for name, value := range parameters {
 		if stack.Parameters[name].Consumed {
 			ignored = append(ignored, name)
@@ -265,11 +271,16 @@ func withoutConsumedParameters[V any](logger *slog.Logger, parameters map[string
 		}
 		kept[name] = value
 	}
-	if len(ignored) > 0 {
-		slices.Sort(ignored)
-		logger.Info("Ignored consumed parameters supplied by the user", "stack", stack.Name, "parameters", ignored)
+	return kept, ignored
+}
+
+// logIgnoredConsumedParameters records the consumed parameters a write supplied for a stack, so a client that sends one expecting it to take effect can be traced.
+func (s Service) logIgnoredConsumedParameters(ctx context.Context, stackName string, ignored []string) {
+	if len(ignored) == 0 {
+		return
 	}
-	return kept
+	slices.Sort(ignored)
+	s.logger.InfoContext(ctx, "Ignored consumed parameters supplied by the user", "stack", stackName, "parameters", slices.Compact(ignored))
 }
 
 // rejectImmutableParameters refuses a change to a parameter the stack declares immutable, once the
@@ -1451,12 +1462,13 @@ func (s Service) UpdateInstanceParameters(ctx context.Context, deploymentId, ins
 		instance.Public = *public
 	}
 
-	instanceStack, err := s.stackService.Find(instance.StackName)
+	stack, err := s.stackService.Find(instance.StackName)
 	if err != nil {
 		return nil, err
 	}
 
-	parameters = withoutConsumedParameters(s.logger, parameters, instanceStack)
+	parameters, ignored := withoutConsumedParameters(parameters, stack)
+	s.logIgnoredConsumedParameters(ctx, stack.Name, ignored)
 
 	if err := s.rejectImmutableParameters(instance, parameters); err != nil {
 		return nil, err
@@ -1494,11 +1506,6 @@ func (s Service) UpdateInstanceParameters(ctx context.Context, deploymentId, ins
 	err = s.resolveParameters(decryptedDeployment)
 	if err != nil {
 		return nil, errdef.NewBadRequest("failed to resolve parameters: %v", err)
-	}
-
-	stack, err := s.stackService.Find(instance.StackName)
-	if err != nil {
-		return nil, err
 	}
 
 	if err := rejectMissingRequiredParameters(instance, stack); err != nil {

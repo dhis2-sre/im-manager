@@ -63,11 +63,16 @@ func TestResolveParameters(t *testing.T) {
 			},
 		}
 
-		err := service.validateNewDeployment(deployment, map[string]*stack.Stack{})
+		ignored, err := service.validateNewDeployment(deployment, map[string]*stack.Stack{})
 
 		require.NoError(t, err)
 		assert.Equal(t, "db.svc", deployment.Instances[1].Parameters["HOST"].Value, "the provider's value is what the consumer gets")
-		assert.Contains(t, logs.String(), `msg="Ignored consumed parameters supplied by the user" stack=consumer parameters=[HOST]`)
+		assert.Equal(t, []string{"HOST"}, ignored["consumer"])
+		assert.Empty(t, ignored["provider"])
+
+		service.logIgnoredConsumedParameters(t.Context(), "consumer", []string{"PORT", "HOST", "HOST"})
+
+		assert.Contains(t, logs.String(), `msg="Ignored consumed parameters supplied by the user" stack=consumer parameters="[HOST PORT]"`)
 	})
 
 	t.Run("RejectNonExistingParameter", func(t *testing.T) {
@@ -309,7 +314,7 @@ func TestProviderBasedRequirements(t *testing.T) {
 			},
 		}
 
-		err := service.validateNewDeployment(deployment, map[string]*stack.Stack{})
+		_, err := service.validateNewDeployment(deployment, map[string]*stack.Stack{})
 
 		require.NoError(t, err)
 		assert.Equal(t, "db.svc", deployment.Instances[0].Parameters["HOST"].Value)

@@ -635,6 +635,16 @@ func TestInstanceHandler(t *testing.T) {
 		assert.Equal(t, resolved, findInstanceByStack(edited, "pgadmin").Parameters["DATABASE_HOSTNAME"].Value)
 
 		client.Do(t, http.MethodDelete, fmt.Sprintf("/presets/%d", preset.ID), nil, http.StatusNoContent, inttest.WithAuthToken(tokens.AccessToken))
+
+		consumerFirst := send(http.MethodPost, "/deployments", `{"name":"consumer-first","group":"group-name","instances":[
+			{"stackName":"pgadmin","parameters":{"PGADMIN_USERNAME":{"value":"admin@dhis2.org"},"PGADMIN_PASSWORD":{"value":"secret"},"DATABASE_HOSTNAME":{"value":"elsewhere"}}},
+			{"stackName":"dhis2-v2","parameters":{"DATABASE_ID":{"value":"1"},"ENABLE_PGADMIN":{"value":"true"}}}
+		]}`, http.StatusCreated)
+		pgAdmin := findInstanceByStack(consumerFirst, "pgadmin")
+		assert.Equal(t, "consumer-first-1-dhis2-postgresql-rw.group-name.svc", pgAdmin.Parameters["DATABASE_HOSTNAME"].Value)
+		assert.NotEmpty(t, pgAdmin.Parameters["DATABASE_NAME"].Value, "a consumer listed before its provider gets the provider's default")
+		assert.Equal(t, findInstanceByStack(consumerFirst, "dhis2-v2").Parameters["DATABASE_NAME"].Value, pgAdmin.Parameters["DATABASE_NAME"].Value)
+		destroyDeployment(t, client, consumerFirst.ID, tokens.AccessToken)
 	})
 
 	t.Run("BulkDeploymentNameSuggestion", func(t *testing.T) {
@@ -655,9 +665,12 @@ func TestInstanceHandler(t *testing.T) {
 		assert.Equal(t, []string{"suggest-1"}, taken.Taken)
 		assert.Equal(t, "suggest-3", taken.FirstAvailable, "the first free name is found beyond the count")
 
-		tooLong := availability(strings.Repeat("c", 29), 10)
+		longPrefix := strings.Repeat("c", 29)
+		longest := createDeployment(t, client, longPrefix+"-1", tokens.AccessToken)
+		tooLong := availability(longPrefix, 10)
 		assert.NotEmpty(t, tooLong.Reason)
-		assert.Equal(t, strings.Repeat("c", 29)+"-1", tooLong.FirstAvailable, "a name too long to suggest is skipped, not the whole prefix")
+		assert.Equal(t, []string{longPrefix + "-1"}, tooLong.Taken, "a name that is too long does not hide the taken ones that fit")
+		assert.Equal(t, longPrefix+"-2", tooLong.FirstAvailable, "a name too long to suggest is skipped, not the whole prefix")
 
 		invalid := availability("Not-valid", 1)
 		assert.NotEmpty(t, invalid.Reason)
@@ -666,6 +679,7 @@ func TestInstanceHandler(t *testing.T) {
 
 		destroyDeployment(t, client, first.ID, tokens.AccessToken)
 		destroyDeployment(t, client, second.ID, tokens.AccessToken)
+		destroyDeployment(t, client, longest.ID, tokens.AccessToken)
 	})
 
 	t.Run("BulkDeploy", func(t *testing.T) {

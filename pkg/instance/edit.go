@@ -64,6 +64,7 @@ func (s Service) saveEdit(ctx context.Context, deployment *model.Deployment, edi
 	if err != nil {
 		return nil, err
 	}
+	s.logIgnoredConsumedEdits(ctx, edit.Instances)
 
 	if err := s.instanceRepository.SaveDeploymentDetails(ctx, deployment); err != nil {
 		return nil, err
@@ -254,7 +255,7 @@ func (s Service) applyInstanceEdits(byStack map[string]*model.DeploymentInstance
 		if err != nil {
 			return err
 		}
-		parameters := withoutConsumedParameters(s.logger, edit.Parameters, instanceStack)
+		parameters, _ := withoutConsumedParameters(edit.Parameters, instanceStack)
 
 		if err := s.rejectImmutableParameters(deploymentInstance, parameters); err != nil {
 			return err
@@ -312,8 +313,9 @@ func (s Service) newCompanionInstance(deployment *model.Deployment, host *model.
 		return nil, err
 	}
 
-	parameters := make(model.DeploymentInstanceParameters, len(edit.Parameters))
-	for name, parameter := range withoutConsumedParameters(s.logger, edit.Parameters, companionStack) {
+	supplied, _ := withoutConsumedParameters(edit.Parameters, companionStack)
+	parameters := make(model.DeploymentInstanceParameters, len(supplied))
+	for name, parameter := range supplied {
 		parameters[name] = model.DeploymentInstanceParameter{ParameterName: name, Value: parameter.Value}
 	}
 
@@ -329,6 +331,19 @@ func (s Service) newCompanionInstance(deployment *model.Deployment, host *model.
 		companion.Public = *edit.Public
 	}
 	return companion, nil
+}
+
+// logIgnoredConsumedEdits records the consumed parameters the edits supplied, which applying them left out.
+// It is called once an edit has been planned, which refuses a stack that is not known.
+func (s Service) logIgnoredConsumedEdits(ctx context.Context, edits map[string]InstanceEdit) {
+	for stackName, edit := range edits {
+		editedStack, err := s.stackService.Find(stackName)
+		if err != nil {
+			continue
+		}
+		_, ignored := withoutConsumedParameters(edit.Parameters, editedStack)
+		s.logIgnoredConsumedParameters(ctx, stackName, ignored)
+	}
 }
 
 // offeredCompanions names every stack the deployment's instances offer as a companion, whether or

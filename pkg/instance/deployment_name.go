@@ -24,8 +24,8 @@ var longestClusterSuffix = clusterSuffix(stack.All)
 // CloudNativePG cluster.
 func clusterSuffix(stacks []stack.Stack) string {
 	longest := ""
-	for _, s := range stacks {
-		for _, component := range s.Components {
+	for _, definition := range stacks {
+		for _, component := range definition.Components {
 			cluster, ok := component.(stack.CNPGPostgresComponent)
 			if !ok {
 				continue
@@ -52,7 +52,7 @@ func deploymentNameReason(name string, group *model.Group) string {
 	if maxLength := maxDeploymentNameLength(group); len(name) > maxLength {
 		return fmt.Sprintf("name must be at most %d characters in group %q", maxLength, group.Name)
 	}
-	if v, ok := binding.Validator.Engine().(*validator.Validate); ok && v.Var(name, "dns_rfc1035_label") != nil {
+	if validate, ok := binding.Validator.Engine().(*validator.Validate); ok && validate.Var(name, "dns_rfc1035_label") != nil {
 		return "name must consist of lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 	}
 	return ""
