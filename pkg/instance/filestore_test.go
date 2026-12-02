@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,41 @@ func TestCoreContainerName(t *testing.T) {
 	assert.Equal(t, "sidecar", coreContainerName(pod("sidecar", "other")),
 		"with no 'core' container it falls back to the first")
 	assert.Equal(t, "only", coreContainerName(pod("only")))
+}
+
+func TestFilestoreBackupContainerName(t *testing.T) {
+	pod := func(initContainers []string, containers ...string) v1.Pod {
+		var spec v1.PodSpec
+		for _, name := range initContainers {
+			spec.InitContainers = append(spec.InitContainers, v1.Container{Name: name})
+		}
+		for _, name := range containers {
+			spec.Containers = append(spec.Containers, v1.Container{Name: name})
+		}
+		return v1.Pod{Spec: spec}
+	}
+
+	assert.Equal(t, "filestore-backup", filestoreBackupContainerName(pod([]string{"init-fs", "filestore-backup"}, "dhis2")),
+		"the stack's sidecar is picked, so the backup does not need a shell in the DHIS2 image")
+	assert.Equal(t, "dhis2", filestoreBackupContainerName(pod([]string{"init-fs"}, "dhis2")),
+		"a pod deployed before the stack had the sidecar falls back to the DHIS2 container")
+	assert.Equal(t, "dhis2", filestoreBackupContainerName(pod(nil, "dhis2", "filestore-backup")),
+		"only the stack's init container sidecar is picked, not a regular container of that name")
+}
+
+// The backup finds the sidecar by name, so the stack has to declare it under that name, as a
+// sidecar, with the file store mounted.
+func TestDHIS2V2StackRunsFilestoreBackupSidecar(t *testing.T) {
+	helmfile, err := os.ReadFile("../../stacks/dhis2-v2/helmfile.yaml.gotmpl")
+	require.NoError(t, err)
+
+	_, sidecar, found := strings.Cut(string(helmfile), "- name: "+filestoreBackupContainer+"\n")
+	require.True(t, found, "the dhis2-v2 stack declares no %q container", filestoreBackupContainer)
+	sidecar, _, _ = strings.Cut(sidecar, "{{- end }}")
+
+	assert.Contains(t, sidecar, "restartPolicy: Always", "the container has to keep running next to DHIS2")
+	assert.Contains(t, sidecar, "- name: dhis-home", "the container has to mount the file store")
+	assert.Contains(t, sidecar, "readOnly: true", "the backup only reads the file store")
 }
 
 func TestWriteTarGzEmptySource(t *testing.T) {

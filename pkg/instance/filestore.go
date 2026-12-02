@@ -327,7 +327,7 @@ func (s Service) filestoreStreamerFor(ctx context.Context, core *model.Deploymen
 				executor:  ks,
 				namespace: pod.Namespace,
 				podName:   pod.Name,
-				container: coreContainerName(pod),
+				container: filestoreBackupContainerName(pod),
 			},
 			command: filesystemTarCommand(core.Parameters["DHIS2_HOME"].Value),
 		}, nil
@@ -358,6 +358,22 @@ func (s Service) filestoreStreamerFor(ctx context.Context, core *model.Deploymen
 			},
 		}, nil
 	}
+}
+
+// filestoreBackupContainer is the sidecar the dhis2-v2 stack runs next to DHIS2 on filesystem
+// storage. It carries the sh and tar the backup execs, which a distroless DHIS2 image lacks.
+const filestoreBackupContainer = "filestore-backup"
+
+// filestoreBackupContainerName returns the container the filesystem backup execs in: the stack's
+// sidecar, or the DHIS2 container for a pod deployed before the stack had one.
+func filestoreBackupContainerName(pod v1.Pod) string {
+	// The sidecar is an init container with restartPolicy Always, so it is not in Spec.Containers.
+	for _, container := range pod.Spec.InitContainers {
+		if container.Name == filestoreBackupContainer {
+			return container.Name
+		}
+	}
+	return coreContainerName(pod)
 }
 
 // dhis2CoreContainer is the DHIS2 container's name in the dhis2/core chart (its .Chart.Name).

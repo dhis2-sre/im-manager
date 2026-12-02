@@ -88,6 +88,35 @@ releases:
             volumeMounts:
               - name: dhis-home
                 mountPath: "{{ requiredEnv "DHIS2_HOME" }}"
+          # The file store backup execs sh and tar, which a distroless DHIS2 image does not have, so it
+          # runs in this sidecar instead. restartPolicy Always makes an init container a sidecar: it
+          # keeps running next to DHIS2. It runs as the user owning the files, which the chart's
+          # dhis2-home-permissions init container makes unreadable to anyone else.
+          - name: filestore-backup
+            image: debian:13-slim
+            restartPolicy: Always
+            command:
+              - "/bin/sh"
+              - "-c"
+              # sleep as PID 1 would ignore SIGTERM and hold up every pod stop for the grace period
+              - "trap 'exit 0' TERM INT; sleep infinity & wait $!"
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              runAsUser: 65534
+              runAsGroup: 65534
+            resources:
+              requests:
+                cpu: 1m
+                memory: 8Mi
+            volumeMounts:
+              - name: dhis-home
+                mountPath: "{{ requiredEnv "DHIS2_HOME" }}"
+                readOnly: true
       {{- end }}
 
       {{- if eq (requiredEnv "STORAGE_TYPE") "s3" }}

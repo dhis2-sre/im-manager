@@ -484,12 +484,18 @@ func TestInstanceHandler(t *testing.T) {
 
 		deployDeployment(t, client, deployment.ID, tokens.AccessToken)
 
-		// the backup execs into the core pod, so wait for Running, not Ready
+		// the backup execs into the core pod's sidecar, so wait for Running, not Ready
 		ks, err := kube.NewClient(group.Cluster)
 		require.NoError(t, err)
 		corePod, coreContainer := waitForCorePodRunning(t, k8sClient, coreInstance.Group.Namespace, coreInstance.ID, 300*time.Second)
 
 		assertCoreHeapBounded(t, ks, coreInstance.Group.Namespace, corePod, coreContainer, testCoreMaxHeapSize)
+
+		pod, err := k8sClient.Client.CoreV1().Pods(coreInstance.Group.Namespace).Get(context.Background(), corePod, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
+			return container.Name == "filestore-backup" && container.RestartPolicy != nil && *container.RestartPolicy == corev1.ContainerRestartPolicyAlways
+		}), "the backup has to run in the stack's sidecar, not in the DHIS2 container, which may have no shell")
 
 		seedScript := `mkdir -p /opt/dhis2/files/seeded && printf 'hello-filestore' > /opt/dhis2/files/seeded/marker.txt`
 		var seedOut, seedErr strings.Builder
