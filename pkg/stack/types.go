@@ -71,20 +71,19 @@ type ParameterGroup struct {
 	// parameter map, stamping each parameter's Group, so membership follows from where a parameter
 	// is declared. Not serialized: the API serves the flat list where each parameter names its group.
 	Parameters StackParameters `json:"-"`
-	// Sections are the titled sub-sections a client sorts the group's advanced parameters into, in
-	// the order it shows them. A parameter names its section, and one naming none is listed after
-	// them, so a new parameter shows up without anyone having to place it. Empty means the group's
-	// advanced parameters are one list.
-	Sections []ParameterSection `json:"sections,omitempty"`
 }
 
-// ParameterSection is a titled sub-section of a group's advanced parameters, such as the health
-// checks of DHIS 2 core. Like the group it is presentation only, and nothing here reads it.
-// swagger:model StackParameterSection
-type ParameterSection struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-}
+// ParameterLevel says how much attention a parameter needs from whoever deploys the stack.
+//
+// swagger:enum ParameterLevel
+type ParameterLevel string
+
+const (
+	// LevelPrimary is a parameter most deployments set or at least look at.
+	LevelPrimary ParameterLevel = "primary"
+	// LevelAdvanced is a parameter whose default most deployments keep.
+	LevelAdvanced ParameterLevel = "advanced"
+)
 
 // swagger:model StackDetailParameters
 type StackParameters map[string]StackParameter
@@ -117,12 +116,9 @@ type StackParameter struct {
 	// only and nothing here reads it: what the parameter switches on is whatever the stack already
 	// gates on it, a companion, parameter groups, an endpoint, or nothing a client can show.
 	AddOn bool `json:"addOn,omitempty"`
-	// Primary says a client shows this parameter up front rather than among its group's advanced
-	// settings, where a new parameter lands until someone marks it. It is presentation only.
-	Primary bool `json:"primary,omitempty"`
-	// Section names the section of the parameter's group it is listed under among the advanced
-	// settings; empty means after the group's sections. A primary parameter has none.
-	Section string `json:"section,omitempty"`
+	// Level is how much attention the parameter needs. Empty means advanced, so a new parameter is
+	// advanced until someone decides it is primary.
+	Level ParameterLevel `json:"level,omitempty"`
 	// NotRendered says the stack's own helmfile never reads this parameter, so changing it changes
 	// nothing about what the stack renders and an edit that touches only it leaves the instance
 	// alone. It is for the parameters whose only job is to decide whether a companion belongs to the

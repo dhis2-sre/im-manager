@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -83,8 +84,7 @@ func toResponseStack(stack Stack) StackResponse {
 			ImmutableReason: parameter.ImmutableReason,
 			Description:     parameter.Description,
 			AddOn:           parameter.AddOn,
-			Primary:         parameter.Primary,
-			Section:         parameter.Section,
+			Level:           cmp.Or(parameter.Level, LevelAdvanced),
 			Type:            parameterType,
 			AllowedValues:   allowedValues,
 			Group:           parameter.Group,
@@ -128,12 +128,10 @@ type StackParameterResponse struct {
 	// AddOn says this 'true'/'false' parameter switches on an optional part of the instance, to be
 	// offered as something to add rather than as one more setting.
 	AddOn bool `json:"addOn,omitempty"`
-	// Primary says the parameter is shown up front rather than under the advanced settings of its
-	// group, which is where a parameter without it goes.
-	Primary bool `json:"primary,omitempty"`
-	// Section names the one of its group's sections the parameter is listed under among the
-	// advanced settings; empty means after them.
-	Section string `json:"section,omitempty"`
+	// Level says how much attention the parameter needs: "primary" is one most deployments set,
+	// "advanced" one whose default most deployments keep.
+	// enum: primary,advanced
+	Level ParameterLevel `json:"level"`
 	// Type says what the parameter's value stands for beyond a string: "boolean" is 'true' or
 	// 'false', switching something on or off. Empty means any other value.
 	Type string `json:"type,omitempty"`
