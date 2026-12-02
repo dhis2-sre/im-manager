@@ -44,9 +44,9 @@ type subject struct {
 
 // subjectOf reads the subject from the data of the kinds published by the deployment and database
 // packages. Any other kind, or data without an id, has no subject.
-func subjectOf(n model.Notification) subject {
+func subjectOf(notification model.Notification) subject {
 	var kind subjectKind
-	switch n.Kind {
+	switch notification.Kind {
 	case "deployment":
 		kind = deploymentSubject
 	case "database-save", "filestore-backup":
@@ -59,7 +59,7 @@ func subjectOf(n model.Notification) subject {
 		DeploymentID uint `json:"deploymentId"`
 		DatabaseID   uint `json:"databaseId"`
 	}
-	if err := json.Unmarshal([]byte(n.Data), &data); err != nil {
+	if err := json.Unmarshal([]byte(notification.Data), &data); err != nil {
 		return subject{}
 	}
 
@@ -73,33 +73,47 @@ func subjectOf(n model.Notification) subject {
 	return subject{kind: kind, id: id}
 }
 
-// Subjects are the deployments and databases notifications are about that still exist, by id. Each
-// holds only the columns access is decided on.
+// subjectsOf reads the subjects of the notifications that have one, by notification id.
+func subjectsOf(notifications []model.Notification) map[uint]subject {
+	subjects := map[uint]subject{}
+	for _, notification := range notifications {
+		if subject := subjectOf(notification); subject.kind != noSubject {
+			subjects[notification.ID] = subject
+		}
+	}
+	return subjects
+}
+
+// idsOf returns the distinct ids of the subjects of the given kind in ascending order.
+func idsOf(subjects map[uint]subject, kind subjectKind) []uint {
+	var ids []uint
+	for _, subject := range subjects {
+		if subject.kind == kind {
+			ids = append(ids, subject.id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// Subjects are the subjects of notifications by notification id, and the deployments and databases
+// among them that still exist by their own id, with only the columns access is decided on.
 type Subjects struct {
-	deployments map[uint]*model.Deployment
-	databases   map[uint]*model.Database
+	byNotification map[uint]subject
+	deployments    map[uint]*model.Deployment
+	databases      map[uint]*model.Database
 }
 
 // FindSubjects looks up the subjects of the notifications with at most one query per kind of subject.
 func (s *Service) FindSubjects(ctx context.Context, notifications []model.Notification) (Subjects, error) {
-	var deploymentIDs, databaseIDs []uint
-	for _, n := range notifications {
-		switch subject := subjectOf(n); subject.kind {
-		case deploymentSubject:
-			deploymentIDs = append(deploymentIDs, subject.id)
-		case databaseSubject:
-			databaseIDs = append(databaseIDs, subject.id)
-		}
-	}
-
 	subjects := Subjects{
-		deployments: map[uint]*model.Deployment{},
-		databases:   map[uint]*model.Database{},
+		byNotification: subjectsOf(notifications),
+		deployments:    map[uint]*model.Deployment{},
+		databases:      map[uint]*model.Database{},
 	}
 
-	if len(deploymentIDs) > 0 {
-		slices.Sort(deploymentIDs)
-		deployments, err := s.repository.findDeployments(ctx, slices.Compact(deploymentIDs))
+	if ids := idsOf(subjects.byNotification, deploymentSubject); len(ids) > 0 {
+		deployments, err := s.repository.findDeployments(ctx, ids)
 		if err != nil {
 			return Subjects{}, err
 		}
@@ -108,9 +122,8 @@ func (s *Service) FindSubjects(ctx context.Context, notifications []model.Notifi
 		}
 	}
 
-	if len(databaseIDs) > 0 {
-		slices.Sort(databaseIDs)
-		databases, err := s.repository.findDatabases(ctx, slices.Compact(databaseIDs))
+	if ids := idsOf(subjects.byNotification, databaseSubject); len(ids) > 0 {
+		databases, err := s.repository.findDatabases(ctx, ids)
 		if err != nil {
 			return Subjects{}, err
 		}

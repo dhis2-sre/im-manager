@@ -26,13 +26,14 @@ type Handler struct {
 	service notificationService
 }
 
-// List notifications
+// List notifications. A failed subject lookup only loses subjectExists, which a client then reads
+// as true, so it is logged and the list is still served.
 func (h Handler) List(c *gin.Context) {
 	// swagger:route GET /notifications listNotifications
 	//
 	// List notifications
 	//
-	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it. It is left out when that could not be looked up.
+	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectExists, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
 	//
 	// Security:
 	//	oauth2:
@@ -56,9 +57,6 @@ func (h Handler) List(c *gin.Context) {
 
 	subjects, err := h.service.FindSubjects(ctx, notifications)
 	if err != nil {
-		// Whether a subject still exists only decides if a notification links to it, so a failed
-		// lookup leaves subjectExists out rather than failing the list. A client reads a missing
-		// subjectExists as true, as it did before the field existed.
 		h.logger.ErrorContext(ctx, "Failed to look up the subjects of notifications", "error", err)
 		c.JSON(http.StatusOK, notifications)
 		return
@@ -73,9 +71,9 @@ func (h Handler) List(c *gin.Context) {
 
 // subjectExists decides access the way GET /deployments/{id} and GET /databases/{id} do, since
 // those are what a notification about a deployment or a database leads to.
-func subjectExists(user *model.User, subjects Subjects, n model.Notification) *bool {
+func subjectExists(user *model.User, subjects Subjects, notification model.Notification) *bool {
 	var exists bool
-	switch subject := subjectOf(n); subject.kind {
+	switch subject := subjects.byNotification[notification.ID]; subject.kind {
 	case deploymentSubject:
 		deployment, ok := subjects.deployments[subject.id]
 		exists = ok && handler.CanReadDeployment(user, deployment)

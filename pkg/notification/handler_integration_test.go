@@ -13,6 +13,7 @@ import (
 	"github.com/dhis2-sre/im-manager/pkg/model"
 	"github.com/dhis2-sre/im-manager/pkg/notification"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -33,14 +34,14 @@ func TestListSubjectExists(t *testing.T) {
 	require.NoError(t, db.Create(&owner).Error)
 
 	createDeployment := func(name, groupName string, preset bool) uint {
-		d := model.Deployment{Name: name, GroupName: groupName, UserID: owner.ID, Preset: preset}
-		require.NoError(t, db.Create(&d).Error)
-		return d.ID
+		created := model.Deployment{Name: name, GroupName: groupName, UserID: owner.ID, Preset: preset}
+		require.NoError(t, db.Create(&created).Error)
+		return created.ID
 	}
 	createDatabase := func(name, groupName string) uint {
-		d := model.Database{Name: name, GroupName: groupName, Slug: name, Type: "database", UserID: owner.ID}
-		require.NoError(t, db.Create(&d).Error)
-		return d.ID
+		created := model.Database{Name: name, GroupName: groupName, Slug: name, Type: "database", UserID: owner.ID}
+		require.NoError(t, db.Create(&created).Error)
+		return created.ID
 	}
 
 	deploymentInMember := createDeployment("in-member", member.Name, false)
@@ -57,10 +58,13 @@ func TestListSubjectExists(t *testing.T) {
 	require.NoError(t, db.Delete(&model.Database{}, deletedDatabase).Error)
 
 	notifications := map[string]model.Notification{}
+	create := func(name, kind, data string, read bool) {
+		notification := model.Notification{UserID: owner.ID, GroupName: member.Name, Kind: kind, Data: data, Read: read}
+		require.NoError(t, db.Create(&notification).Error)
+		notifications[name] = notification
+	}
 	notify := func(name, kind, data string) {
-		n := model.Notification{UserID: owner.ID, GroupName: member.Name, Kind: kind, Data: data}
-		require.NoError(t, db.Create(&n).Error)
-		notifications[name] = n
+		create(name, kind, data, false)
 	}
 	deployment := func(id uint) string {
 		return fmt.Sprintf(`{"status":"success","deploymentId":%d,"deploymentName":"name"}`, id)
@@ -81,59 +85,77 @@ func TestListSubjectExists(t *testing.T) {
 	notify("unknownKind", "something-else", database(databaseInMember))
 	notify("malformedData", "deployment", "not json")
 	notify("missingId", "database-save", `{"status":"started"}`)
+	create("readDeploymentInMember", "deployment", deployment(deploymentInMember), true)
+
+	deploymentsOnly := model.User{Email: "deployments-only@dhis2.org", EmailToken: uuid.New()}
+	withoutNotifications := model.User{Email: "without-notifications@dhis2.org", EmailToken: uuid.New()}
+	require.NoError(t, db.Create([]*model.User{&deploymentsOnly, &withoutNotifications}).Error)
+	require.NoError(t, db.Create(&model.Notification{UserID: deploymentsOnly.ID, GroupName: member.Name, Kind: "deployment", Data: deployment(deploymentInMember)}).Error)
 
 	var queries atomic.Int64
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("count_queries", func(*gorm.DB) {
 		queries.Add(1)
 	}))
 
-	list := func(t *testing.T, user *model.User) map[string]*bool {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	service := notification.NewService(notification.NewRepository(db))
+
+	listAs := func(t *testing.T, user *model.User, handler notification.Handler) ([]model.Notification, int64) {
 		t.Helper()
 
-		repository := notification.NewRepository(db)
-		h := notification.NewHandler(slog.New(slog.NewTextHandler(os.Stdout, nil)), notification.NewService(repository))
 		client := inttest.SetupHTTPServer(t, func(engine *gin.Engine) {
 			authenticator := func(c *gin.Context) {
 				c.Request = c.Request.WithContext(model.NewContextWithUser(c.Request.Context(), user))
 			}
-			notification.Routes(engine, authenticator, h)
+			notification.Routes(engine, authenticator, handler)
 		})
 
 		before := queries.Load()
 		var listed []model.Notification
 		client.GetJSON(t, "/notifications", &listed)
-		assert.Equal(t, int64(3), queries.Load()-before, "the notifications, then one query for deployments and one for databases")
+		return listed, queries.Load() - before
+	}
+
+	list := func(t *testing.T, user *model.User) map[string]*bool {
+		t.Helper()
+
+		listed, queryCount := listAs(t, user, notification.NewHandler(logger, service))
+		assert.Equal(t, int64(3), queryCount, "the notifications, then one query for deployments and one for databases")
 
 		ids := map[uint]*bool{}
-		for _, n := range listed {
-			ids[n.ID] = n.SubjectExists
+		for _, notification := range listed {
+			ids[notification.ID] = notification.SubjectExists
 		}
 		exists := map[string]*bool{}
-		for name, n := range notifications {
-			subjectExists, ok := ids[n.ID]
+		for name, notification := range notifications {
+			subjectExists, ok := ids[notification.ID]
 			require.True(t, ok, "notification %q is listed", name)
 			exists[name] = subjectExists
 		}
 		return exists
 	}
 
+	t.Run("OnlyTheKindsOfSubjectsListedAreQueried", func(t *testing.T) {
+		handler := notification.NewHandler(logger, service)
+
+		listed, queryCount := listAs(t, &model.User{ID: deploymentsOnly.ID, Groups: []model.Group{member}}, handler)
+		require.Len(t, listed, 1)
+		assert.Equal(t, new(true), listed[0].SubjectExists)
+		assert.Equal(t, int64(2), queryCount, "the notifications and the deployments, with no database to look up")
+
+		listed, queryCount = listAs(t, &model.User{ID: withoutNotifications.ID}, handler)
+		assert.Empty(t, listed)
+		assert.Equal(t, int64(1), queryCount, "the notifications, with no subject to look up")
+	})
+
 	t.Run("AFailedLookupStillListsTheNotifications", func(t *testing.T) {
 		user := &model.User{ID: owner.ID, Groups: []model.Group{member}}
-		service := failingSubjects{notification.NewService(notification.NewRepository(db))}
-		h := notification.NewHandler(slog.New(slog.NewTextHandler(os.Stdout, nil)), service)
-		client := inttest.SetupHTTPServer(t, func(engine *gin.Engine) {
-			authenticator := func(c *gin.Context) {
-				c.Request = c.Request.WithContext(model.NewContextWithUser(c.Request.Context(), user))
-			}
-			notification.Routes(engine, authenticator, h)
-		})
 
-		var listed []model.Notification
-		client.GetJSON(t, "/notifications", &listed)
+		listed, _ := listAs(t, user, notification.NewHandler(logger, failingSubjects{service}))
 
 		assert.Len(t, listed, len(notifications), "every notification is still listed")
-		for _, n := range listed {
-			assert.Nil(t, n.SubjectExists, "notification %d leaves subjectExists out", n.ID)
+		for _, notification := range listed {
+			assert.Nil(t, notification.SubjectExists, "notification %d leaves subjectExists out", notification.ID)
 		}
 	})
 
@@ -158,6 +180,7 @@ func TestListSubjectExists(t *testing.T) {
 			"unknownKind":              nil,
 			"malformedData":            nil,
 			"missingId":                nil,
+			"readDeploymentInMember":   yes,
 		}, exists)
 	})
 
@@ -180,6 +203,7 @@ func TestListSubjectExists(t *testing.T) {
 			"unknownKind":              nil,
 			"malformedData":            nil,
 			"missingId":                nil,
+			"readDeploymentInMember":   yes,
 		}, exists)
 	})
 }
