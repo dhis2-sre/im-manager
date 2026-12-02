@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -252,6 +253,72 @@ func (e execStreamer) stream(ctx context.Context, w io.Writer) error {
 	return e.run(ctx, w, e.command...)
 }
 
+// filestoreBackupImage brings the sh and tar the filesystem backup runs. The DHIS2 container cannot
+// be relied on for them: the distroless images of DHIS2 2.44 and later have neither.
+const filestoreBackupImage = "debian:13-slim"
+
+// filestoreBackupLifetime ends a helper container nobody stopped, which is what a backup leaves
+// behind when IM restarts in the middle of it.
+const filestoreBackupLifetime = 24 * time.Hour
+
+type helperExecutor interface {
+	podExecutor
+	StartEphemeralContainer(ctx context.Context, namespace, podName string, container v1.EphemeralContainer) error
+}
+
+// helperExecStreamer streams a command's stdout (a gzip'd tar) out of a helper container, which it
+// adds to the pod for the occasion and stops afterwards. Kubernetes keeps a stopped helper listed
+// in the pod until the pod is replaced, so each backup leaves one terminated entry behind.
+type helperExecStreamer struct {
+	executor  helperExecutor
+	namespace string
+	podName   string
+	helper    v1.EphemeralContainer
+	command   []string
+}
+
+func (h helperExecStreamer) stream(ctx context.Context, w io.Writer) error {
+	helper := h.helper
+	// The name of an ephemeral container cannot be used again, not even after it exited.
+	helper.Name = fmt.Sprintf("filestore-backup-%d", time.Now().UnixMilli())
+	if err := h.executor.StartEphemeralContainer(ctx, h.namespace, h.podName, helper); err != nil {
+		return err
+	}
+	helperExec := podExec{executor: h.executor, namespace: h.namespace, podName: h.podName, container: helper.Name}
+
+	defer func() {
+		// Detached from ctx so a cancelled or failed backup still stops the helper.
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = helperExec.run(stopCtx, io.Discard, "sh", "-c", "kill 1")
+	}()
+
+	return helperExec.run(ctx, w, h.command...)
+}
+
+// filestoreBackupHelper is the container the filesystem backup adds to the DHIS2 pod. It mounts the
+// volume holding dhis2Home read-only and runs as the DHIS2 container does, since the chart makes
+// the files unreadable to any other user.
+func filestoreBackupHelper(pod v1.Pod, dhis2Home string) (v1.EphemeralContainer, error) {
+	core := coreContainer(pod)
+	home := strings.TrimRight(dhis2Home, "/")
+	// An ephemeral container cannot mount a sub path, and DHIS2_HOME is not mounted as one.
+	i := slices.IndexFunc(core.VolumeMounts, func(mount v1.VolumeMount) bool {
+		return strings.TrimRight(mount.MountPath, "/") == home && mount.SubPath == "" && mount.SubPathExpr == ""
+	})
+	if i == -1 {
+		return v1.EphemeralContainer{}, fmt.Errorf("container %q of pod %q mounts no volume at %q", core.Name, pod.Name, dhis2Home)
+	}
+
+	return v1.EphemeralContainer{EphemeralContainerCommon: v1.EphemeralContainerCommon{
+		Image: filestoreBackupImage,
+		// sleep as PID 1 would ignore the SIGTERM that stops the helper after the backup
+		Command:         []string{"sh", "-c", fmt.Sprintf("trap 'exit 0' TERM INT; sleep %d & wait $!", int(filestoreBackupLifetime.Seconds()))},
+		SecurityContext: core.SecurityContext.DeepCopy(),
+		VolumeMounts:    []v1.VolumeMount{{Name: core.VolumeMounts[i].Name, MountPath: core.VolumeMounts[i].MountPath, ReadOnly: true}},
+	}}, nil
+}
+
 // mc reads MC_HOST_<alias> to define a host alias inline; "backup" uses the minio stack defaults.
 const minioClientHostEnv = "MC_HOST_backup=http://dhisdhis:dhisdhis@127.0.0.1:9000"
 
@@ -322,14 +389,17 @@ func (s Service) filestoreStreamerFor(ctx context.Context, core *model.Deploymen
 		if err != nil {
 			return nil, err
 		}
-		return execStreamer{
-			podExec: podExec{
-				executor:  ks,
-				namespace: pod.Namespace,
-				podName:   pod.Name,
-				container: filestoreBackupContainerName(pod),
-			},
-			command: filesystemTarCommand(core.Parameters["DHIS2_HOME"].Value),
+		dhis2Home := core.Parameters["DHIS2_HOME"].Value
+		helper, err := filestoreBackupHelper(pod, dhis2Home)
+		if err != nil {
+			return nil, err
+		}
+		return helperExecStreamer{
+			executor:  ks,
+			namespace: pod.Namespace,
+			podName:   pod.Name,
+			helper:    helper,
+			command:   filesystemTarCommand(dhis2Home),
 		}, nil
 	case "s3":
 		client, err := newExternalS3Client(core)
@@ -360,32 +430,16 @@ func (s Service) filestoreStreamerFor(ctx context.Context, core *model.Deploymen
 	}
 }
 
-// filestoreBackupContainer is the sidecar the dhis2-v2 stack runs next to DHIS2 on filesystem
-// storage. It carries the sh and tar the backup execs, which a distroless DHIS2 image lacks.
-const filestoreBackupContainer = "filestore-backup"
-
-// filestoreBackupContainerName returns the container the filesystem backup execs in: the stack's
-// sidecar, or the DHIS2 container for a pod deployed before the stack had one.
-func filestoreBackupContainerName(pod v1.Pod) string {
-	// The sidecar is an init container with restartPolicy Always, so it is not in Spec.Containers.
-	for _, container := range pod.Spec.InitContainers {
-		if container.Name == filestoreBackupContainer {
-			return container.Name
-		}
-	}
-	return coreContainerName(pod)
-}
-
 // dhis2CoreContainer is the DHIS2 container's name in the dhis2/core chart (its .Chart.Name).
 const dhis2CoreContainer = "core"
 
-// coreContainerName returns the DHIS2 container, falling back to the first so a sidecar
+// coreContainer returns the DHIS2 container, falling back to the first so a sidecar
 // injected ahead of it isn't picked by mistake.
-func coreContainerName(pod v1.Pod) string {
+func coreContainer(pod v1.Pod) v1.Container {
 	for _, container := range pod.Spec.Containers {
 		if container.Name == dhis2CoreContainer {
-			return container.Name
+			return container
 		}
 	}
-	return pod.Spec.Containers[0].Name
+	return pod.Spec.Containers[0]
 }

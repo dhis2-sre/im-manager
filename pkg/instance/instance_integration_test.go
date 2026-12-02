@@ -484,18 +484,12 @@ func TestInstanceHandler(t *testing.T) {
 
 		deployDeployment(t, client, deployment.ID, tokens.AccessToken)
 
-		// the backup execs into the core pod's sidecar, so wait for Running, not Ready
+		// the backup execs into a helper container of the core pod, so wait for Running, not Ready
 		ks, err := kube.NewClient(group.Cluster)
 		require.NoError(t, err)
 		corePod, coreContainer := waitForCorePodRunning(t, k8sClient, coreInstance.Group.Namespace, coreInstance.ID, 300*time.Second)
 
 		assertCoreHeapBounded(t, ks, coreInstance.Group.Namespace, corePod, coreContainer, testCoreMaxHeapSize)
-
-		pod, err := k8sClient.Client.CoreV1().Pods(coreInstance.Group.Namespace).Get(context.Background(), corePod, metav1.GetOptions{})
-		require.NoError(t, err)
-		require.True(t, slices.ContainsFunc(pod.Spec.InitContainers, func(container corev1.Container) bool {
-			return container.Name == "filestore-backup" && container.RestartPolicy != nil && *container.RestartPolicy == corev1.ContainerRestartPolicyAlways
-		}), "the backup has to run in the stack's sidecar, not in the DHIS2 container, which may have no shell")
 
 		seedScript := `mkdir -p /opt/dhis2/files/seeded && printf 'hello-filestore' > /opt/dhis2/files/seeded/marker.txt`
 		var seedOut, seedErr strings.Builder
@@ -517,6 +511,17 @@ func TestInstanceHandler(t *testing.T) {
 		var saved model.Database
 		require.NoError(t, db.First(&saved, target.ID).Error)
 		assert.NotZero(t, saved.FilestoreID)
+
+		// The backup ran in a helper container, so it does not need a shell in the DHIS2 image, and
+		// the helper is stopped rather than left running next to DHIS2.
+		require.Eventually(t, func() bool {
+			pod, err := k8sClient.Client.CoreV1().Pods(coreInstance.Group.Namespace).Get(context.Background(), corePod, metav1.GetOptions{})
+			if err != nil || len(pod.Status.EphemeralContainerStatuses) != 1 {
+				return false
+			}
+			helper := pod.Status.EphemeralContainerStatuses[0]
+			return strings.HasPrefix(helper.Name, "filestore-backup-") && helper.State.Terminated != nil && helper.State.Terminated.ExitCode == 0
+		}, 30*time.Second, time.Second, "the backup should leave one stopped helper container in the core pod")
 
 		destroyDeployment(t, client, deployment.ID, tokens.AccessToken)
 	})

@@ -6,14 +6,17 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dhis2-sre/im-manager/internal/errdef"
 	"github.com/dhis2-sre/im-manager/pkg/model"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/util/retry"
 )
 
 func (c *Client) Logs(ctx context.Context, instance *model.DeploymentInstance, typeSelector, container string, tailLines *int64) (io.ReadCloser, error) {
@@ -105,6 +108,63 @@ func (c *Client) Exec(ctx context.Context, namespace, podName, container string,
 		Stdout: stdout,
 		Stderr: stderr,
 	})
+}
+
+// ephemeralContainerStartTimeout covers pulling the container's image onto a node that never ran it.
+const ephemeralContainerStartTimeout = 3 * time.Minute
+
+// ephemeralContainerStartFailures are the waiting reasons an ephemeral container does not get out of.
+var ephemeralContainerStartFailures = []string{"ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError"}
+
+// StartEphemeralContainer adds container to a running pod and returns once it runs. Kubernetes
+// never removes an ephemeral container: one that exited stays listed in the pod as terminated until
+// the pod is replaced, and its name cannot be used again.
+func (c *Client) StartEphemeralContainer(ctx context.Context, namespace, podName string, container v1.EphemeralContainer) error {
+	pods := c.Clientset.CoreV1().Pods(namespace)
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		pod, err := pods.Get(ctx, podName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		pod.Spec.EphemeralContainers = append(pod.Spec.EphemeralContainers, container)
+		_, err = pods.UpdateEphemeralContainers(ctx, podName, pod, metav1.UpdateOptions{})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("error adding container %q to pod %q: %v", container.Name, podName, err)
+	}
+
+	err = wait.PollUntilContextTimeout(ctx, time.Second, ephemeralContainerStartTimeout, true, func(ctx context.Context) (bool, error) {
+		pod, err := pods.Get(ctx, podName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return ephemeralContainerRunning(*pod, container.Name)
+	})
+	if err != nil {
+		return fmt.Errorf("container %q of pod %q did not start: %v", container.Name, podName, err)
+	}
+	return nil
+}
+
+// ephemeralContainerRunning tells whether the named ephemeral container runs, and fails for one
+// that never will: it exited already or is stuck on its image or configuration.
+func ephemeralContainerRunning(pod v1.Pod, name string) (bool, error) {
+	for _, status := range pod.Status.EphemeralContainerStatuses {
+		if status.Name != name {
+			continue
+		}
+		switch state := status.State; {
+		case state.Running != nil:
+			return true, nil
+		case state.Terminated != nil:
+			return false, fmt.Errorf("it exited with code %d: %s", state.Terminated.ExitCode, state.Terminated.Reason)
+		case state.Waiting != nil && slices.Contains(ephemeralContainerStartFailures, state.Waiting.Reason):
+			return false, fmt.Errorf("%s: %s", state.Waiting.Reason, state.Waiting.Message)
+		}
+	}
+	return false, nil
 }
 
 // Lingering wraps a command so its exec stays open three seconds after the command ends and then
