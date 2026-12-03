@@ -352,7 +352,7 @@ func TestFilestoreBackupHelper(t *testing.T) {
 	helper, err := filestoreBackupHelper(pod, "/opt/dhis2/")
 	require.NoError(t, err)
 
-	assert.Equal(t, filestoreBackupImage, helper.Image)
+	assert.Equal(t, defaultFilestoreBackupImage, helper.Image)
 	assert.Equal(t, []v1.VolumeMount{{Name: "dhis-home", MountPath: "/opt/dhis2", ReadOnly: true}}, helper.VolumeMounts,
 		"the helper mounts the volume DHIS2 keeps its home on, read-only")
 	assert.Equal(t, pod.Spec.Containers[0].SecurityContext, helper.SecurityContext,
@@ -360,6 +360,15 @@ func TestFilestoreBackupHelper(t *testing.T) {
 	assert.NotSame(t, pod.Spec.Containers[0].SecurityContext, helper.SecurityContext)
 	require.Len(t, helper.Command, 3)
 	assert.Contains(t, helper.Command[2], "sleep 86400", "a helper nobody stops ends by itself")
+}
+
+func TestFilestoreBackupHelperImageSetting(t *testing.T) {
+	t.Setenv("FILESTORE_BACKUP_IMAGE", "registry.example/tools:1")
+
+	helper, err := filestoreBackupHelper(dhis2Pod(), "/opt/dhis2")
+	require.NoError(t, err)
+
+	assert.Equal(t, "registry.example/tools:1", helper.Image)
 }
 
 func TestFilestoreBackupHelperNeedsTheHomeVolume(t *testing.T) {

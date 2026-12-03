@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,19 @@ import (
 	"golang.org/x/sync/errgroup"
 	v1 "k8s.io/api/core/v1"
 )
+
+// defaultFilestoreBackupImage is the image of the helper container the filesystem file store backup
+// runs tar in, see filestoreBackupHelper. It has to bring sh, sleep, tar and gzip.
+const defaultFilestoreBackupImage = "debian:13-slim"
+
+// filestoreBackupImage returns the helper image: the FILESTORE_BACKUP_IMAGE environment variable,
+// for pulling it from another registry, or the default.
+func filestoreBackupImage() string {
+	if image := os.Getenv("FILESTORE_BACKUP_IMAGE"); image != "" {
+		return image
+	}
+	return defaultFilestoreBackupImage
+}
 
 const filestoreReadWorkers = 16
 
@@ -253,10 +267,6 @@ func (e execStreamer) stream(ctx context.Context, w io.Writer) error {
 	return e.run(ctx, w, e.command...)
 }
 
-// filestoreBackupImage brings the sh and tar the filesystem backup runs. The DHIS2 container cannot
-// be relied on for them: the distroless images of DHIS2 2.44 and later have neither.
-const filestoreBackupImage = "debian:13-slim"
-
 // filestoreBackupLifetime ends a helper container nobody stopped, which is what a backup leaves
 // behind when IM restarts in the middle of it.
 const filestoreBackupLifetime = 24 * time.Hour
@@ -296,9 +306,10 @@ func (h helperExecStreamer) stream(ctx context.Context, w io.Writer) error {
 	return helperExec.run(ctx, w, h.command...)
 }
 
-// filestoreBackupHelper is the container the filesystem backup adds to the DHIS2 pod. It mounts the
-// volume holding dhis2Home read-only and runs as the DHIS2 container does, since the chart makes
-// the files unreadable to any other user.
+// filestoreBackupHelper is the container the filesystem backup adds to the DHIS2 pod, since the
+// DHIS2 container cannot be relied on for sh and tar: the distroless images of DHIS2 2.44 and later
+// have neither. It mounts the volume holding dhis2Home read-only and runs as the DHIS2 container
+// does, since the chart makes the files unreadable to any other user.
 func filestoreBackupHelper(pod v1.Pod, dhis2Home string) (v1.EphemeralContainer, error) {
 	core := coreContainer(pod)
 	home := strings.TrimRight(dhis2Home, "/")
@@ -311,7 +322,7 @@ func filestoreBackupHelper(pod v1.Pod, dhis2Home string) (v1.EphemeralContainer,
 	}
 
 	return v1.EphemeralContainer{EphemeralContainerCommon: v1.EphemeralContainerCommon{
-		Image: filestoreBackupImage,
+		Image: filestoreBackupImage(),
 		// sleep as PID 1 would ignore the SIGTERM that stops the helper after the backup
 		Command:         []string{"sh", "-c", fmt.Sprintf("trap 'exit 0' TERM INT; sleep %d & wait $!", int(filestoreBackupLifetime.Seconds()))},
 		SecurityContext: core.SecurityContext.DeepCopy(),
