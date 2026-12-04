@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -334,4 +335,135 @@ func TestResponseServesEndpoints(t *testing.T) {
 	assert.Equal(t, []Endpoint{{PathSuffix: ""}, {PathSuffix: "-glowroot", When: whenGlowrootIsDeployed}}, toResponseStack(DHIS2V2).Endpoints)
 	assert.Equal(t, []Endpoint{{PathSuffix: "-pgadmin"}}, toResponseStack(PgAdmin).Endpoints)
 	assert.Empty(t, toResponseStack(Chap).Endpoints)
+}
+
+// assert every parameter that has to be filled in is primary: one that is required with no default,
+// and the choice a conditional group of another group depends on along with that group's own.
+func TestParametersNeedingAttentionArePrimary(t *testing.T) {
+	for _, stack := range All {
+		for name, parameter := range stack.Parameters {
+			if parameter.Required && parameter.DefaultValue == nil && !parameter.Consumed {
+				assert.Equalf(t, LevelPrimary, parameter.Level, "stack %q parameter %q is required with no default, so it has to be filled in and has to be primary", stack.Name, name)
+			}
+		}
+
+		for _, group := range stack.ParameterGroups {
+			if group.When == nil {
+				continue
+			}
+			choice := stack.Parameters[group.When.Parameter]
+			if choice.Group == group.Name || choice.AddOn {
+				continue
+			}
+			assert.Equalf(t, LevelPrimary, choice.Level, "stack %q parameter %q, which group %q depends on, is not primary", stack.Name, group.When.Parameter, group.Name)
+			for name, parameter := range group.Parameters {
+				assert.Equalf(t, LevelPrimary, parameter.Level, "stack %q parameter %q is not primary, though its group %q is shown beside the choice it depends on", stack.Name, name, group.Name)
+			}
+		}
+	}
+}
+
+// assert the stacks API serves as primary exactly the parameters the web client used to keep in a
+// table of its own, and every other one as advanced, so moving the table here changes nothing.
+func TestResponseServesLevels(t *testing.T) {
+	primary := func(stack Stack) []string {
+		var names []string
+		for _, parameter := range toResponseStack(stack).Parameters {
+			if parameter.Level == LevelPrimary {
+				names = append(names, parameter.ParameterName)
+				continue
+			}
+			assert.Equalf(t, LevelAdvanced, parameter.Level, "stack %q parameter %q", stack.Name, parameter.ParameterName)
+		}
+		slices.Sort(names)
+		return names
+	}
+
+	assert.Equal(t, []string{
+		"DATABASE_ID", "DATABASE_SIZE", "DORIS_BACKEND_VERSION", "DORIS_FRONTEND_VERSION", "FILESYSTEM_VOLUME_SIZE",
+		"IMAGE_REPOSITORY", "IMAGE_TAG", "MINIO_STORAGE_SIZE", "S3_BUCKET", "S3_IDENTITY", "S3_REGION", "S3_SECRET", "STORAGE_TYPE",
+	}, primary(DHIS2V2))
+	assert.Equal(t, []string{"DATABASE_SIZE", "DHIS2_PASSWORD", "DHIS2_REGISTER", "DHIS2_USERNAME", "IMAGE_TAG", "WORKER_IMAGE_TAG"}, primary(Chap))
+	assert.Equal(t, []string{"PGADMIN_PASSWORD", "PGADMIN_USERNAME"}, primary(PgAdmin))
+	assert.Equal(t, []string{"IMAGE_REPOSITORY", "IMAGE_TAG"}, primary(WhoamiGo))
+}
+
+// assert every parameter that switches something on or off is validated as one, which is what has
+// the stacks API serve it as a boolean. Being an add-on or defaulting to 'true' or 'false' gives a
+// switch away, so one that does neither has to be given the validator without this test asking.
+func TestSwitchesAreValidatedAsBooleans(t *testing.T) {
+	for _, stack := range All {
+		for name, parameter := range stack.Parameters {
+			defaultsToBoolean := parameter.DefaultValue != nil && slices.Contains(booleanValues, *parameter.DefaultValue)
+			if !parameter.AddOn && !defaultsToBoolean {
+				continue
+			}
+			assert.IsTypef(t, booleanValidator{}, parameter.Validator, "stack %q parameter %q switches something on or off but is not validated as a boolean", stack.Name, name)
+		}
+	}
+}
+
+// assert a switch takes only the two values the helmfiles read the same way, so nothing a form or a
+// pipeline sends can mean on in one place and off in another.
+func TestBooleanValidatorAcceptsOnlyTrueAndFalse(t *testing.T) {
+	for _, valid := range []string{"true", "false"} {
+		assert.NoErrorf(t, boolean.Validate(valid), "%q", valid)
+	}
+	for _, invalid := range []string{"", " ", "True", "FALSE", "1", "0", "yes", "on", " true", "true "} {
+		assert.Errorf(t, boolean.Validate(invalid), "%q", invalid)
+	}
+}
+
+// assert every default passes its parameter's validator, so a form seeded with the defaults is
+// accepted and the allowed values served for a parameter always include its default.
+func TestDefaultValuesAreValid(t *testing.T) {
+	for _, stack := range All {
+		for name, parameter := range stack.Parameters {
+			if parameter.Validator == nil || parameter.DefaultValue == nil {
+				continue
+			}
+			assert.NoErrorf(t, parameter.Validator.Validate(*parameter.DefaultValue), "stack %q parameter %q", stack.Name, name)
+		}
+	}
+}
+
+// assert the stacks API serves the type and allowed values the web client used to keep as its own
+// lists, and serves them from the validator, so every value offered is one the backend accepts.
+func TestResponseServesTypeAndAllowedValues(t *testing.T) {
+	served := func(stack Stack) map[string]StackParameterResponse {
+		parameters := make(map[string]StackParameterResponse)
+		for _, parameter := range toResponseStack(stack).Parameters {
+			parameters[parameter.ParameterName] = parameter
+		}
+		return parameters
+	}
+	dhis2, chap := served(DHIS2V2), served(Chap)
+
+	switches := []StackParameterResponse{chap["DHIS2_REGISTER"]}
+	for _, name := range []string{"FLYWAY_MIGRATE_OUT_OF_ORDER", "FLYWAY_REPAIR_BEFORE_MIGRATION", "ENABLE_QUERY_LOGGING", "DEPLOY_CHAP", "ENABLE_DORIS", "ENABLE_PGADMIN", "ALLOW_SUSPEND", "DEPLOY_GLOWROOT"} {
+		switches = append(switches, dhis2[name])
+	}
+	for _, parameter := range switches {
+		assert.Equalf(t, "boolean", parameter.Type, "%q", parameter.ParameterName)
+		assert.Equalf(t, []string{"true", "false"}, parameter.AllowedValues, "%q", parameter.ParameterName)
+	}
+
+	assert.Equal(t, []string{"strict", "lax", "none"}, dhis2["SAME_SITE_COOKIES"].AllowedValues)
+	assert.Equal(t, []string{"minio", "s3", "filesystem"}, dhis2["STORAGE_TYPE"].AllowedValues)
+	assert.Equal(t, []string{"Always", "Never", "IfNotPresent"}, dhis2["IMAGE_PULL_POLICY"].AllowedValues)
+	assert.Equal(t, []string{"Always", "Never", "IfNotPresent"}, chap["WORKER_IMAGE_PULL_POLICY"].AllowedValues)
+	for _, parameter := range []StackParameterResponse{dhis2["SAME_SITE_COOKIES"], dhis2["IMAGE_REPOSITORY"], dhis2["IMAGE_TAG"], dhis2["DATABASE_ID"]} {
+		assert.Emptyf(t, parameter.Type, "%q", parameter.ParameterName)
+	}
+	assert.Empty(t, dhis2["IMAGE_REPOSITORY"].AllowedValues, "a pattern is no list of values")
+	assert.Empty(t, dhis2["IMAGE_TAG"].AllowedValues, "an image tag is offered from /integrations")
+	assert.Empty(t, dhis2["DATABASE_ID"].AllowedValues, "a database is offered from /integrations")
+
+	for _, stack := range All {
+		for _, parameter := range toResponseStack(stack).Parameters {
+			for _, value := range parameter.AllowedValues {
+				assert.NoErrorf(t, stack.Parameters[parameter.ParameterName].Validator.Validate(value), "stack %q parameter %q", stack.Name, parameter.ParameterName)
+			}
+		}
+	}
 }
