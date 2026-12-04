@@ -12,6 +12,7 @@ import (
 
 type notificationService interface {
 	FindByUserID(ctx context.Context, userID uint) ([]model.Notification, error)
+	FindSubjects(ctx context.Context, notifications []model.Notification) (Subjects, error)
 	MarkRead(ctx context.Context, id, userID uint) error
 	MarkAllRead(ctx context.Context, userID uint) error
 }
@@ -25,13 +26,21 @@ type Handler struct {
 	service notificationService
 }
 
-// List notifications
+// swagger:model Notification
+type NotificationResponse struct {
+	model.Notification
+	// SubjectAccessible is false once the deployment or database the notification is about is gone or the user may not open it.
+	SubjectAccessible *bool `json:"subjectAccessible,omitempty"`
+}
+
+// List notifications. A failed subject lookup only loses subjectAccessible, which a client then
+// reads as true, so it is logged and the list is still served.
 func (h Handler) List(c *gin.Context) {
 	// swagger:route GET /notifications listNotifications
 	//
 	// List notifications
 	//
-	// List notifications for the authenticated user, ordered newest first.
+	// List notifications for the authenticated user, ordered newest first. A notification about a deployment or a database carries subjectAccessible, which is true while it still exists and the user may open it. It is left out when the data names no deployment or database, and when the lookup failed.
 	//
 	// Security:
 	//	oauth2:
@@ -53,7 +62,35 @@ func (h Handler) List(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, notifications)
+	subjects, err := h.service.FindSubjects(ctx, notifications)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "Failed to look up the subjects of notifications", "error", err)
+		subjects = Subjects{}
+	}
+
+	response := make([]NotificationResponse, len(notifications))
+	for i, notification := range notifications {
+		response[i] = NotificationResponse{Notification: notification, SubjectAccessible: subjectAccessible(user, subjects, notification)}
+	}
+
+	c.JSON(http.StatusOK, response)
+}
+
+// subjectAccessible decides access the way GET /deployments/{id} and GET /databases/{id} do, since
+// those are what a notification about a deployment or a database leads to.
+func subjectAccessible(user *model.User, subjects Subjects, notification model.Notification) *bool {
+	var accessible bool
+	switch subject := subjects.byNotification[notification.ID]; subject.kind {
+	case deploymentSubject:
+		deployment, ok := subjects.deployments[subject.id]
+		accessible = ok && handler.CanReadDeployment(user, deployment)
+	case databaseSubject:
+		database, ok := subjects.databases[subject.id]
+		accessible = ok && handler.CanAccess(user, database)
+	default:
+		return nil
+	}
+	return &accessible
 }
 
 // MarkRead marks a notification as read

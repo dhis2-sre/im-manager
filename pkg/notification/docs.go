@@ -1,13 +1,9 @@
 package notification
 
-import (
-	"github.com/dhis2-sre/im-manager/pkg/model"
-)
-
 // swagger:response Notification
 type NotificationBody struct {
 	// in: body
-	Body []model.Notification
+	Body []NotificationResponse
 }
 
 // swagger:parameters markNotificationRead
