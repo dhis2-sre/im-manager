@@ -314,7 +314,7 @@ func TestStorageTypeDefaultsToMinio(t *testing.T) {
 	assert.Equal(t, "filesystem", storageType(withType))
 }
 
-func TestCoreContainerName(t *testing.T) {
+func TestCoreContainer(t *testing.T) {
 	pod := func(names ...string) v1.Pod {
 		var containers []v1.Container
 		for _, name := range names {
@@ -323,11 +323,120 @@ func TestCoreContainerName(t *testing.T) {
 		return v1.Pod{Spec: v1.PodSpec{Containers: containers}}
 	}
 
-	assert.Equal(t, "core", coreContainerName(pod("istio-proxy", "core")),
+	assert.Equal(t, "core", coreContainer(pod("istio-proxy", "core")).Name,
 		"the DHIS2 container (named 'core') is picked even when a sidecar comes first")
-	assert.Equal(t, "sidecar", coreContainerName(pod("sidecar", "other")),
+	assert.Equal(t, "sidecar", coreContainer(pod("sidecar", "other")).Name,
 		"with no 'core' container it falls back to the first")
-	assert.Equal(t, "only", coreContainerName(pod("only")))
+	assert.Equal(t, "only", coreContainer(pod("only")).Name)
+}
+
+func dhis2Pod() v1.Pod {
+	user := int64(65534)
+	readOnly := true
+	return v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dhis2-abc", Namespace: "grp"},
+		Spec: v1.PodSpec{Containers: []v1.Container{{
+			Name:            "dhis2",
+			SecurityContext: &v1.SecurityContext{RunAsUser: &user, ReadOnlyRootFilesystem: &readOnly},
+			VolumeMounts: []v1.VolumeMount{
+				{Name: "dhis-conf", MountPath: "/opt/dhis2/dhis.conf", SubPath: "dhis.conf"},
+				{Name: "dhis-home", MountPath: "/opt/dhis2"},
+			},
+		}}},
+	}
+}
+
+func TestFilestoreBackupHelper(t *testing.T) {
+	pod := dhis2Pod()
+
+	helper, err := filestoreBackupHelper(pod, "/opt/dhis2/")
+	require.NoError(t, err)
+
+	assert.Equal(t, defaultFilestoreBackupImage, helper.Image)
+	assert.Equal(t, []v1.VolumeMount{{Name: "dhis-home", MountPath: "/opt/dhis2", ReadOnly: true}}, helper.VolumeMounts,
+		"the helper mounts the volume DHIS2 keeps its home on, read-only")
+	assert.Equal(t, pod.Spec.Containers[0].SecurityContext, helper.SecurityContext,
+		"the helper runs as DHIS2 does, the files are unreadable to any other user")
+	assert.NotSame(t, pod.Spec.Containers[0].SecurityContext, helper.SecurityContext)
+	require.Len(t, helper.Command, 3)
+	assert.Contains(t, helper.Command[2], "sleep 86400", "a helper nobody stops ends by itself")
+}
+
+func TestFilestoreBackupHelperImageSetting(t *testing.T) {
+	t.Setenv("FILESTORE_BACKUP_IMAGE", "registry.example/tools:1")
+
+	helper, err := filestoreBackupHelper(dhis2Pod(), "/opt/dhis2")
+	require.NoError(t, err)
+
+	assert.Equal(t, "registry.example/tools:1", helper.Image)
+}
+
+func TestFilestoreBackupHelperNeedsTheHomeVolume(t *testing.T) {
+	_, err := filestoreBackupHelper(dhis2Pod(), "/somewhere/else")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "/somewhere/else")
+
+	// the dhis.conf mount is a sub path of another volume, not the home volume
+	_, err = filestoreBackupHelper(dhis2Pod(), "/opt/dhis2/dhis.conf")
+	require.Error(t, err)
+}
+
+// helperRecorder records the helper containers started and every Exec call with its container.
+type helperRecorder struct {
+	recordingExecutor
+	started    []v1.EphemeralContainer
+	startErr   error
+	containers []string
+}
+
+func (h *helperRecorder) StartEphemeralContainer(ctx context.Context, namespace, podName string, container v1.EphemeralContainer) error {
+	h.started = append(h.started, container)
+	return h.startErr
+}
+
+func (h *helperRecorder) Exec(ctx context.Context, namespace, podName, container string, command []string, stdout, stderr io.Writer) error {
+	h.containers = append(h.containers, container)
+	return h.recordingExecutor.Exec(ctx, namespace, podName, container, command, stdout, stderr)
+}
+
+func TestHelperExecStreamerRunsInTheHelperAndStopsIt(t *testing.T) {
+	exec := &helperRecorder{recordingExecutor: recordingExecutor{stdouts: map[int]string{0: "tar-bytes"}}}
+	s := helperExecStreamer{executor: exec, namespace: "ns", podName: "pod", helper: v1.EphemeralContainer{}, command: []string{"tar"}}
+
+	var buf strings.Builder
+	require.NoError(t, s.stream(context.Background(), &buf))
+
+	assert.Equal(t, "tar-bytes", buf.String())
+	require.Len(t, exec.started, 1)
+	helper := exec.started[0].Name
+	assert.True(t, strings.HasPrefix(helper, "filestore-backup-"), "got %q", helper)
+	assert.Equal(t, [][]string{{"tar"}, {"sh", "-c", "kill 1"}}, exec.calls)
+	assert.Equal(t, []string{helper, helper}, exec.containers, "the command and the stop run in the helper, not in DHIS2")
+}
+
+func TestHelperExecStreamerStopsTheHelperAfterAFailedOrCancelledBackup(t *testing.T) {
+	exec := &helperRecorder{recordingExecutor: recordingExecutor{errs: map[int]error{0: fmt.Errorf("exit 2")}, stderrs: map[int]string{0: "tar: boom"}}}
+	s := helperExecStreamer{executor: exec, namespace: "ns", podName: "pod", command: []string{"tar"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := s.stream(ctx, io.Discard)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tar: boom")
+
+	require.Len(t, exec.calls, 2)
+	assert.Equal(t, []string{"sh", "-c", "kill 1"}, exec.calls[1])
+	assert.NoError(t, exec.ctxErrs[1], "the stop must not inherit the cancelled context")
+}
+
+func TestHelperExecStreamerDoesNotExecWithoutAHelper(t *testing.T) {
+	exec := &helperRecorder{startErr: fmt.Errorf("ImagePullBackOff")}
+	s := helperExecStreamer{executor: exec, namespace: "ns", podName: "pod", command: []string{"tar"}}
+
+	err := s.stream(context.Background(), io.Discard)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ImagePullBackOff")
+	assert.Empty(t, exec.calls)
 }
 
 func TestWriteTarGzEmptySource(t *testing.T) {
