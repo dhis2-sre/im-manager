@@ -9,10 +9,6 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-// maxPresetNameLength is the longest DNS label, which is all a preset's name is held to since a
-// preset deploys nothing.
-const maxPresetNameLength = 63
-
 // cnpgMaxClusterNameLength is the longest name CloudNativePG accepts for a cluster. Its webhook
 // refuses anything longer, so the deploy that creates the cluster fails.
 const cnpgMaxClusterNameLength = 50
@@ -55,6 +51,12 @@ func maxBulkPrefixLength(group *model.Group, count uint) int {
 	return maxDeploymentNameLength(group) - len(fmt.Sprintf("-%d", count))
 }
 
+// maxPresetNameLength is the longest name a preset in the group can have. A client names the
+// deployments it makes from a preset after it, so the name leaves room for prefix-MaxBulkDeployments.
+func maxPresetNameLength(group *model.Group) int {
+	return maxBulkPrefixLength(group, MaxBulkDeployments)
+}
+
 // deploymentNameReason says why the name can't be given to a new deployment in the group, or
 // returns an empty string when it can. Existing deployments are not held to it, since they were
 // named before the limit was enforced.
@@ -62,6 +64,19 @@ func deploymentNameReason(name string, group *model.Group) string {
 	if maxLength := maxDeploymentNameLength(group); len(name) > maxLength {
 		return fmt.Sprintf("name must be at most %d characters in group %q", maxLength, group.Name)
 	}
+	return dnsLabelReason(name)
+}
+
+// presetNameReason says why the name can't be given to a preset in the group, or returns an empty
+// string when it can. Existing presets are not held to it until they are renamed or moved.
+func presetNameReason(name string, group *model.Group) string {
+	if maxLength := maxPresetNameLength(group); len(name) > maxLength {
+		return fmt.Sprintf("name must be at most %d characters in group %q, so the deployments made from it can be numbered", maxLength, group.Name)
+	}
+	return dnsLabelReason(name)
+}
+
+func dnsLabelReason(name string) string {
 	if validate, ok := binding.Validator.Engine().(*validator.Validate); ok && validate.Var(name, "dns_rfc1035_label") != nil {
 		return "name must consist of lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 	}

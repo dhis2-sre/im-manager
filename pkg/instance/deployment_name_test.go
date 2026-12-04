@@ -42,6 +42,31 @@ func TestMaxBulkPrefixLength(t *testing.T) {
 	assert.Empty(t, deploymentNameReason(strings.Repeat("a", maxBulkPrefixLength(group, 10))+"-10", group), "the longest prefix makes a valid longest name")
 }
 
+func TestPresetNameReason(t *testing.T) {
+	group := &model.Group{ID: 1, Name: "group"}
+
+	assert.Equal(t, 28, maxPresetNameLength(group), "room for prefix-50 within 31")
+	assert.Empty(t, presetNameReason(strings.Repeat("a", 28), group))
+	assert.Equal(t, `name must be at most 28 characters in group "group", so the deployments made from it can be numbered`, presetNameReason(strings.Repeat("a", 29), group))
+	assert.Contains(t, presetNameReason("Not_Valid", group), "lowercase letters")
+	assert.Empty(t, deploymentNameReason(strings.Repeat("a", 28)+"-50", group), "every deployment numbered after the longest preset name is valid")
+}
+
+func TestRenamedPresetNameReason(t *testing.T) {
+	group := &model.Group{ID: 1, Name: "group"}
+	otherGroup := &model.Group{ID: 2, Name: "other"}
+	named := func(name string) *model.Deployment {
+		return &model.Deployment{Name: name, GroupName: group.Name, Group: group, Preset: true}
+	}
+	longName := strings.Repeat("a", 40)
+
+	assert.Empty(t, renamedPresetNameReason(named(longName), PresetEdit{}), "a preset named before the limit can still be edited")
+	assert.Empty(t, renamedPresetNameReason(named(longName), PresetEdit{Name: &longName}), "sending back the unchanged name renames nothing")
+	assert.NotEmpty(t, renamedPresetNameReason(named("short"), PresetEdit{Name: &longName}))
+	assert.NotEmpty(t, renamedPresetNameReason(named(longName), PresetEdit{Group: otherGroup}), "moving the preset holds its name to the limit of the new group")
+	assert.Empty(t, renamedPresetNameReason(named("short"), PresetEdit{Group: otherGroup}))
+}
+
 func TestDeploymentNameReason(t *testing.T) {
 	group := &model.Group{ID: 1, Name: "group"}
 

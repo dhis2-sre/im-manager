@@ -17,8 +17,6 @@ import (
 	"github.com/dhis2-sre/im-manager/pkg/kube"
 	"github.com/dhis2-sre/im-manager/pkg/model"
 	"github.com/gin-gonic/gin"
-	"github.com/gin-gonic/gin/binding"
-	"github.com/go-playground/validator/v10"
 )
 
 func NewHandler(stackService stack.Service, groupService groupServiceHandler, instanceService *Service, deploymentService deploymentService, defaultTTL uint) Handler {
@@ -278,7 +276,7 @@ func (h Handler) PresetNameAvailability(c *gin.Context) {
 	//
 	// Preset name availability
 	//
-	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name is held only to the DNS label rule, so maxLength is 63.
+	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name leaves room for the numbers of the deployments made from it, so its maxLength is a few characters below a deployment's.
 	//
 	// Security:
 	//	oauth2:
@@ -326,15 +324,11 @@ func (h Handler) nameAvailability(c *gin.Context, preset bool) {
 		return
 	}
 
-	response := DeploymentNameAvailability{MaxLength: maxPresetNameLength}
-	if !preset {
-		response.MaxLength = maxDeploymentNameLength(group)
-		if response.Reason = deploymentNameReason(request.Name, group); response.Reason != "" {
-			c.JSON(http.StatusOK, response)
-			return
-		}
-	} else if validate, ok := binding.Validator.Engine().(*validator.Validate); ok && validate.Var(request.Name, "dns_rfc1035_label") != nil {
-		response.Reason = "name must be at most 63 characters of lowercase letters, digits and '-', start with a letter and end with a letter or digit"
+	response := DeploymentNameAvailability{MaxLength: maxDeploymentNameLength(group), Reason: deploymentNameReason(request.Name, group)}
+	if preset {
+		response.MaxLength, response.Reason = maxPresetNameLength(group), presetNameReason(request.Name, group)
+	}
+	if response.Reason != "" {
 		c.JSON(http.StatusOK, response)
 		return
 	}
@@ -1534,6 +1528,11 @@ func (h Handler) SavePreset(c *gin.Context) {
 		return
 	}
 
+	if reason := presetNameReason(preset.Name, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
+	}
+
 	if err := h.instanceService.SavePreset(ctx, preset); err != nil {
 		_ = c.Error(err)
 		return
@@ -1616,6 +1615,22 @@ type EditPresetRequest struct {
 	Instances   map[string]EditInstanceRequest `json:"instances"`
 }
 
+// renamedPresetNameReason holds the name a preset ends up with to the preset name limit, but only
+// when the edit renames or moves it, so a preset named before the limit can still be edited.
+func renamedPresetNameReason(preset *model.Deployment, edit PresetEdit) string {
+	name, group := preset.Name, preset.Group
+	if edit.Name != nil {
+		name = *edit.Name
+	}
+	if edit.Group != nil {
+		group = edit.Group
+	}
+	if name == preset.Name && group.Name == preset.GroupName {
+		return ""
+	}
+	return presetNameReason(name, group)
+}
+
 func (h Handler) EditPreset(c *gin.Context) {
 	// swagger:route PATCH /presets/{id} editPreset
 	//
@@ -1673,6 +1688,11 @@ func (h Handler) EditPreset(c *gin.Context) {
 		}
 
 		edit.Group = group
+	}
+
+	if reason := renamedPresetNameReason(preset, edit); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
 	}
 
 	edited, err := h.instanceService.EditPreset(ctx, preset.ID, edit)

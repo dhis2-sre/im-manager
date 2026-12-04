@@ -3071,7 +3071,7 @@ paths:
             summary: Bulk deploy from a preset
     /presets/availability:
         get:
-            description: Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name is held only to the DNS label rule, so maxLength is 63.
+            description: Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name leaves room for the numbers of the deployments made from it, so its maxLength is a few characters below a deployment's.
             operationId: presetNameAvailability
             parameters:
                 - in: query

@@ -570,9 +570,11 @@ func TestInstanceHandler(t *testing.T) {
 		assert.False(t, refused.Available)
 		assert.Equal(t, `name must be at most 31 characters in group "group-name"`, refused.Reason)
 		assert.Equal(t, 31, refused.MaxLength)
-		presetAvailability := availability("/presets/availability?group=group-name&name=" + tooLong)
-		assert.True(t, presetAvailability.Available, "a preset deploys nothing, so its name is only held to the DNS label rule")
-		assert.Equal(t, 63, presetAvailability.MaxLength)
+		longestPreset := longest[:28]
+		presetAvailability := availability("/presets/availability?group=group-name&name=" + longestPreset)
+		assert.True(t, presetAvailability.Available)
+		assert.Equal(t, 28, presetAvailability.MaxLength, "a preset's name leaves room for prefix-50")
+		assert.False(t, availability("/presets/availability?group=group-name&name="+longest[:29]).Available)
 
 		assert.Contains(t, string(post("/deployments", `{"name":"`+tooLong+`","group":"group-name"}`, http.StatusBadRequest)), "at most 31 characters")
 		deployment := createDeployment(t, client, longest, tokens.AccessToken)
@@ -585,10 +587,18 @@ func TestInstanceHandler(t *testing.T) {
 		assert.Equal(t, 28, bulk.MaxPrefixLength, "prefix-10 is the longest name of a count of 10")
 		post("/deployments/bulk", `{"prefix":"`+prefix+`","count":10,"group":"group-name","instances":[{"stackName":"whoami-go"}]}`, http.StatusBadRequest)
 
+		patch := func(id uint, body string, status int) {
+			client.Do(t, http.MethodPatch, fmt.Sprintf("/presets/%d", id), strings.NewReader(body), status, inttest.WithAuthToken(tokens.AccessToken), inttest.WithHeader("Content-Type", "application/json"))
+		}
+		assert.Contains(t, string(post("/presets", `{"name":"`+longest[:29]+`","group":"group-name","instances":[{"stackName":"whoami-go"}]}`, http.StatusBadRequest)), "at most 28 characters")
 		var preset model.Deployment
-		require.NoError(t, json.Unmarshal(post("/presets", `{"name":"`+tooLong+`","group":"group-name","instances":[{"stackName":"whoami-go"}]}`, http.StatusCreated), &preset))
+		require.NoError(t, json.Unmarshal(post("/presets", `{"name":"`+longestPreset+`","group":"group-name","instances":[{"stackName":"whoami-go"}]}`, http.StatusCreated), &preset))
+		patch(preset.ID, `{"name":"`+longest[:29]+`"}`, http.StatusBadRequest)
 		post(fmt.Sprintf("/presets/%d/deployments", preset.ID), `{"name":"`+tooLong+`"}`, http.StatusBadRequest)
 		post(fmt.Sprintf("/presets/%d/deployments/bulk", preset.ID), `{"prefix":"`+prefix+`","count":10}`, http.StatusBadRequest)
+
+		require.NoError(t, db.Model(&model.Deployment{}).Where("id = ?", preset.ID).Update("name", tooLong).Error)
+		patch(preset.ID, `{"name":"`+tooLong+`","description":"named before the limit"}`, http.StatusOK)
 		client.Do(t, http.MethodDelete, fmt.Sprintf("/presets/%d", preset.ID), nil, http.StatusNoContent, inttest.WithAuthToken(tokens.AccessToken))
 	})
 
