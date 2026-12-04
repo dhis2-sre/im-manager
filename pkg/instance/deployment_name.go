@@ -9,6 +9,10 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+// maxPresetNameLength is the longest DNS label, which is all a preset's name is held to since a
+// preset deploys nothing.
+const maxPresetNameLength = 63
+
 // cnpgMaxClusterNameLength is the longest name CloudNativePG accepts for a cluster. Its webhook
 // refuses anything longer, so the deploy that creates the cluster fails.
 const cnpgMaxClusterNameLength = 50
@@ -43,6 +47,12 @@ func clusterSuffix(stacks []stack.Stack) string {
 // a group with a longer id leaves less room for the name.
 func maxDeploymentNameLength(group *model.Group) int {
 	return cnpgMaxClusterNameLength - len(longestClusterSuffix) - len(instanceName(&model.DeploymentInstance{}, group))
+}
+
+// maxBulkPrefixLength is the longest prefix a bulk deploy of count deployments can have in the
+// group, since the longest name it creates is prefix-count.
+func maxBulkPrefixLength(group *model.Group, count uint) int {
+	return maxDeploymentNameLength(group) - len(fmt.Sprintf("-%d", count))
 }
 
 // deploymentNameReason says why the name can't be given to a new deployment in the group, or

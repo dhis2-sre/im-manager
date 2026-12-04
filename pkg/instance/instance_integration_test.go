@@ -563,11 +563,16 @@ func TestInstanceHandler(t *testing.T) {
 		tooLong := longest + "a"
 		require.Len(t, longest, 31)
 
-		assert.True(t, availability("/deployments/availability?group=group-name&name="+longest).Available)
+		accepted := availability("/deployments/availability?group=group-name&name=" + longest)
+		assert.True(t, accepted.Available)
+		assert.Equal(t, 31, accepted.MaxLength, "the limit is served whether or not the name is refused")
 		refused := availability("/deployments/availability?group=group-name&name=" + tooLong)
 		assert.False(t, refused.Available)
 		assert.Equal(t, `name must be at most 31 characters in group "group-name"`, refused.Reason)
-		assert.True(t, availability("/presets/availability?group=group-name&name="+tooLong).Available, "a preset deploys nothing, so its name is only held to the DNS label rule")
+		assert.Equal(t, 31, refused.MaxLength)
+		presetAvailability := availability("/presets/availability?group=group-name&name=" + tooLong)
+		assert.True(t, presetAvailability.Available, "a preset deploys nothing, so its name is only held to the DNS label rule")
+		assert.Equal(t, 63, presetAvailability.MaxLength)
 
 		assert.Contains(t, string(post("/deployments", `{"name":"`+tooLong+`","group":"group-name"}`, http.StatusBadRequest)), "at most 31 characters")
 		deployment := createDeployment(t, client, longest, tokens.AccessToken)
@@ -577,6 +582,7 @@ func TestInstanceHandler(t *testing.T) {
 		var bulk instance.BulkDeploymentNameAvailability
 		client.GetJSON(t, "/deployments/bulk/availability?group=group-name&prefix="+prefix+"&count=10", &bulk, inttest.WithAuthToken(tokens.AccessToken))
 		assert.Equal(t, fmt.Sprintf(`"%s-10" isn't a valid name: name must be at most 31 characters in group "group-name"`, prefix), bulk.Reason)
+		assert.Equal(t, 28, bulk.MaxPrefixLength, "prefix-10 is the longest name of a count of 10")
 		post("/deployments/bulk", `{"prefix":"`+prefix+`","count":10,"group":"group-name","instances":[{"stackName":"whoami-go"}]}`, http.StatusBadRequest)
 
 		var preset model.Deployment

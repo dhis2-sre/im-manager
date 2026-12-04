@@ -250,6 +250,8 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 type DeploymentNameAvailability struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// MaxLength is the longest name the group allows, so a form can count and cap what is typed.
+	MaxLength int `json:"maxLength"`
 }
 
 func (h Handler) DeploymentNameAvailability(c *gin.Context) {
@@ -257,7 +259,7 @@ func (h Handler) DeploymentNameAvailability(c *gin.Context) {
 	//
 	// Deployment name availability
 	//
-	// Check whether a deployment name is free to use in a group and short enough to deploy there. The longest name depends on the group, and the reason states it.
+	// Check whether a deployment name is free to use in a group and short enough to deploy there. The longest name depends on the group and is returned as maxLength.
 	//
 	// Security:
 	//	oauth2:
@@ -276,7 +278,7 @@ func (h Handler) PresetNameAvailability(c *gin.Context) {
 	//
 	// Preset name availability
 	//
-	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken.
+	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name is held only to the DNS label rule, so maxLength is 63.
 	//
 	// Security:
 	//	oauth2:
@@ -324,13 +326,16 @@ func (h Handler) nameAvailability(c *gin.Context, preset bool) {
 		return
 	}
 
+	response := DeploymentNameAvailability{MaxLength: maxPresetNameLength}
 	if !preset {
-		if reason := deploymentNameReason(request.Name, group); reason != "" {
-			c.JSON(http.StatusOK, DeploymentNameAvailability{Reason: reason})
+		response.MaxLength = maxDeploymentNameLength(group)
+		if response.Reason = deploymentNameReason(request.Name, group); response.Reason != "" {
+			c.JSON(http.StatusOK, response)
 			return
 		}
-	} else if v, ok := binding.Validator.Engine().(*validator.Validate); ok && v.Var(request.Name, "dns_rfc1035_label") != nil {
-		c.JSON(http.StatusOK, DeploymentNameAvailability{Reason: "name must be at most 63 characters of lowercase letters, digits and '-', start with a letter and end with a letter or digit"})
+	} else if validate, ok := binding.Validator.Engine().(*validator.Validate); ok && validate.Var(request.Name, "dns_rfc1035_label") != nil {
+		response.Reason = "name must be at most 63 characters of lowercase letters, digits and '-', start with a letter and end with a letter or digit"
+		c.JSON(http.StatusOK, response)
 		return
 	}
 
@@ -341,11 +346,13 @@ func (h Handler) nameAvailability(c *gin.Context, preset bool) {
 	}
 
 	if exists {
-		c.JSON(http.StatusOK, DeploymentNameAvailability{Reason: fmt.Sprintf("a %s named %q already exists in group %q", deploymentKind(preset), request.Name, group.Name)})
+		response.Reason = fmt.Sprintf("a %s named %q already exists in group %q", deploymentKind(preset), request.Name, group.Name)
+		c.JSON(http.StatusOK, response)
 		return
 	}
 
-	c.JSON(http.StatusOK, DeploymentNameAvailability{Available: true})
+	response.Available = true
+	c.JSON(http.StatusOK, response)
 }
 
 // MaxBulkDeployments caps how many deployments one bulk deploy creates.
@@ -558,6 +565,8 @@ type BulkDeploymentNameAvailability struct {
 	Reason string   `json:"reason,omitempty"`
 	// MaxCount is the most deployments one bulk deploy creates.
 	MaxCount uint `json:"maxCount"`
+	// MaxPrefixLength is the longest prefix the group allows for the requested count, so a form can count and cap what is typed.
+	MaxPrefixLength int `json:"maxPrefixLength"`
 	// FirstAvailable is the first of prefix-1 to prefix-maxCount that is a valid name and free in the group, whatever the count, so a client can suggest a numbered name. It is left out when there is none.
 	FirstAvailable string `json:"firstAvailable,omitempty"`
 }
@@ -568,7 +577,7 @@ func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 	//
 	// Bulk deployment name availability
 	//
-	// List the names a bulk deploy with the given prefix and count would create and which of them are taken, the most deployments a bulk deploy creates, and the first free name with the prefix. The bulk deploy checks again when it creates them.
+	// List the names a bulk deploy with the given prefix and count would create and which of them are taken, the most deployments a bulk deploy creates, the longest prefix the count allows, and the first free name with the prefix. The bulk deploy checks again when it creates them.
 	//
 	// Security:
 	//	oauth2:
@@ -634,7 +643,13 @@ func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 		}
 	}
 
-	response := BulkDeploymentNameAvailability{Names: names, Taken: []string{}, Reason: invalidBulkNamesReason(names, group), MaxCount: MaxBulkDeployments}
+	response := BulkDeploymentNameAvailability{
+		Names:           names,
+		Taken:           []string{},
+		Reason:          invalidBulkNamesReason(names, group),
+		MaxCount:        MaxBulkDeployments,
+		MaxPrefixLength: maxBulkPrefixLength(group, request.Count),
+	}
 	if index := slices.IndexFunc(candidates, func(name string) bool { return !slices.Contains(takenCandidates, name) }); index != -1 {
 		response.FirstAvailable = candidates[index]
 	}

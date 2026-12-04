@@ -32,6 +32,16 @@ func TestMaxDeploymentNameLength(t *testing.T) {
 	})
 }
 
+func TestMaxBulkPrefixLength(t *testing.T) {
+	group := &model.Group{ID: 1}
+
+	assert.Equal(t, 29, maxBulkPrefixLength(group, 1), "prefix-1 leaves 29 of 31")
+	assert.Equal(t, 29, maxBulkPrefixLength(group, 9))
+	assert.Equal(t, 28, maxBulkPrefixLength(group, 10), "prefix-10 needs one more digit")
+	assert.Equal(t, 28, maxBulkPrefixLength(group, 50))
+	assert.Empty(t, deploymentNameReason(strings.Repeat("a", maxBulkPrefixLength(group, 10))+"-10", group), "the longest prefix makes a valid longest name")
+}
+
 func TestDeploymentNameReason(t *testing.T) {
 	group := &model.Group{ID: 1, Name: "group"}
 
