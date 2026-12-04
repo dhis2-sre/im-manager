@@ -254,28 +254,57 @@ const (
 // sameSiteCookies validates the value is one of our same site cookie types.
 var sameSiteCookies = OneOf(strict, lax, none)
 
+// boolean validates the value is 'true' or 'false', the way every on/off parameter is kept.
+var boolean = booleanValidator{}
+
 var imageRepositoryPattern = regexp.MustCompile(`^(ghcr\.io/dhis2/)?[a-z0-9]+([._-][a-z0-9]+)*$`)
 
 // imageRepository validates the value is a dhis2 Docker Hub repository or a ghcr.io/dhis2 repository.
-func imageRepository(value string) error {
+var imageRepository = validatorFunc(func(value string) error {
 	if !imageRepositoryPattern.MatchString(value) {
 		return fmt.Errorf("%q is not valid, only a dhis2 Docker Hub repository or ghcr.io/dhis2/<repository> is allowed", value)
 	}
 	return nil
+})
+
+// Validator rejects a value a stack parameter cannot take, before it reaches the helmfile.
+type Validator interface {
+	Validate(value string) error
 }
 
-// OneOf creates a function returning an error when called with a value that is not any of the given
-// validValues.
-func OneOf(validValues ...string) func(value string) error {
-	fmtErrorArg := quoteStrings(validValues)
+// validatorFunc is a Validator for a rule that is not a closed set of values, such as a pattern,
+// which a client can only check by sending the value.
+type validatorFunc func(value string) error
 
-	return func(value string) error {
-		if slices.Contains(validValues, value) {
-			return nil
-		}
+func (validate validatorFunc) Validate(value string) error {
+	return validate(value)
+}
 
-		return fmt.Errorf("%q is not valid, only %s are allowed", value, fmtErrorArg)
+// Choice is a Validator accepting only the values it lists, which the stacks API serves as the
+// parameter's allowed values.
+type Choice []string
+
+// OneOf creates a Choice of the given validValues, rejecting any other value.
+func OneOf(validValues ...string) Choice {
+	return validValues
+}
+
+func (choice Choice) Validate(value string) error {
+	if slices.Contains(choice, value) {
+		return nil
 	}
+	return fmt.Errorf("%q is not valid, only %s are allowed", value, quoteStrings(choice))
+}
+
+// booleanValues are the values of a parameter that switches something on or off.
+var booleanValues = OneOf("true", "false")
+
+// booleanValidator is the Validator of a parameter that switches something on or off. The helmfiles
+// read one as a YAML boolean or compare it with "true", so "True" would be on to one and off to the other.
+type booleanValidator struct{}
+
+func (booleanValidator) Validate(value string) error {
+	return booleanValues.Validate(value)
 }
 
 // quoteStrings quotes values and comma separates them into a joint string.

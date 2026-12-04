@@ -440,3 +440,11 @@ func TestRejectImmutableParameters(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+func TestValidateParametersRejectsASwitchThatIsNotTrueOrFalse(t *testing.T) {
+	parameters := model.DeploymentInstanceParameters{"ALLOW_SUSPEND": {ParameterName: "ALLOW_SUSPEND", Value: "True"}}
+
+	err := validateParameters(parameters, &stack.DHIS2V2)
+
+	require.ErrorContains(t, err, `validation failed for parameter ALLOW_SUSPEND: "True" is not valid, only "true", "false" are allowed`)
+}
