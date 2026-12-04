@@ -73,6 +73,18 @@ type ParameterGroup struct {
 	Parameters StackParameters `json:"-"`
 }
 
+// ParameterLevel says how much attention a parameter needs from whoever deploys the stack.
+//
+// swagger:enum ParameterLevel
+type ParameterLevel string
+
+const (
+	// LevelPrimary is a parameter most deployments set or at least look at.
+	LevelPrimary ParameterLevel = "primary"
+	// LevelAdvanced is a parameter whose default most deployments keep.
+	LevelAdvanced ParameterLevel = "advanced"
+)
+
 // swagger:model StackDetailParameters
 type StackParameters map[string]StackParameter
 
@@ -83,8 +95,9 @@ type StackParameter struct {
 	DefaultValue *string `json:"defaultValue,omitempty"`
 	// Consumed signals that this parameter is provided by another stack i.e. one of the stacks required stacks.
 	Consumed bool `json:"consumed"`
-	// Validator ensures that the actual stack parameters are valid according to its rules.
-	Validator func(value string) error `json:"-"`
+	// Validator ensures that the actual stack parameters are valid according to its rules. A Choice
+	// or the boolean validator also decides the type and allowed values the stacks API serves.
+	Validator Validator `json:"-"`
 	// Priority determines the order in which the parameter is shown.
 	Priority  uint `json:"priority"`
 	Sensitive bool `json:"sensitive"`
@@ -103,6 +116,9 @@ type StackParameter struct {
 	// only and nothing here reads it: what the parameter switches on is whatever the stack already
 	// gates on it, a companion, parameter groups, an endpoint, or nothing a client can show.
 	AddOn bool `json:"addOn,omitempty"`
+	// Level is how much attention the parameter needs. Empty means advanced, so a new parameter is
+	// advanced until someone decides it is primary.
+	Level ParameterLevel `json:"level,omitempty"`
 	// NotRendered says the stack's own helmfile never reads this parameter, so changing it changes
 	// nothing about what the stack renders and an edit that touches only it leaves the instance
 	// alone. It is for the parameters whose only job is to decide whether a companion belongs to the
