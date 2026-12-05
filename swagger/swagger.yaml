@@ -79,6 +79,20 @@ definitions:
         x-go-package: github.com/dhis2-sre/im-manager/pkg/instance
     BulkDeploymentNameAvailability:
         properties:
+            firstAvailable:
+                description: FirstAvailable is the first of prefix-1 to prefix-maxCount that is a valid name and free in the group, whatever the count, so a client can suggest a numbered name. It is left out when there is none.
+                type: string
+                x-go-name: FirstAvailable
+            maxCount:
+                description: MaxCount is the most deployments one bulk deploy creates.
+                format: uint64
+                type: integer
+                x-go-name: MaxCount
+            maxPrefixLength:
+                description: MaxPrefixLength is the longest prefix the group allows for the requested count, so a form can count and cap what is typed.
+                format: int64
+                type: integer
+                x-go-name: MaxPrefixLength
             names:
                 items:
                     type: string
@@ -444,6 +458,11 @@ definitions:
             available:
                 type: boolean
                 x-go-name: Available
+            maxLength:
+                description: MaxLength is the longest name the group allows, so a form can count and cap what is typed.
+                format: int64
+                type: integer
+                x-go-name: MaxLength
             reason:
                 type: string
                 x-go-name: Reason
@@ -765,6 +784,8 @@ definitions:
     Parameters:
         additionalProperties:
             $ref: '#/definitions/Parameter'
+        description: A parameter the stack consumes from another instance is resolved from that instance, so a value sent for one is ignored.
+        title: Parameters are instance parameter values keyed by name.
         type: object
         x-go-package: github.com/dhis2-sre/im-manager/pkg/instance
     PublicInstance:
@@ -857,6 +878,12 @@ definitions:
             group:
                 type: string
                 x-go-name: Group
+            instances:
+                description: Instances are created with the deployment in one transaction, each validated the way saving an instance validates it, so a refused instance leaves no deployment behind. Without them the deployment is created empty.
+                items:
+                    $ref: '#/definitions/SaveInstanceRequest'
+                type: array
+                x-go-name: Instances
             name:
                 type: string
                 x-go-name: Name
@@ -1700,7 +1727,7 @@ paths:
                 - oauth2: []
             summary: Find deployments
         post:
-            description: Save a deployment...
+            description: 'Save a deployment, or with instances, the deployment and all its instances in one request: either everything is created or nothing is. The deployment is created, not deployed.'
             operationId: saveDeployment
             parameters:
                 - description: Save deployment request body parameter
@@ -1710,15 +1737,19 @@ paths:
                   schema:
                     $ref: '#/definitions/SaveDeploymentRequest'
             responses:
-                "200":
-                    description: OK
+                "201":
+                    description: Created
                     schema:
                         $ref: '#/definitions/Deployment'
+                "400":
+                    $ref: '#/responses/Error'
                 "401":
                     $ref: '#/responses/Error'
                 "403":
                     $ref: '#/responses/Error'
                 "404":
+                    $ref: '#/responses/Error'
+                "409":
                     $ref: '#/responses/Error'
                 "415":
                     $ref: '#/responses/Error'
@@ -2002,7 +2033,7 @@ paths:
             summary: Update a Deployment Instance
     /deployments/availability:
         get:
-            description: Check whether a deployment name is free to use in a group.
+            description: Check whether a deployment name is free to use in a group and short enough to deploy there. The longest name depends on the group and is returned as maxLength.
             operationId: deploymentNameAvailability
             parameters:
                 - in: query
@@ -2059,7 +2090,7 @@ paths:
             summary: Bulk deploy
     /deployments/bulk/availability:
         get:
-            description: List the names a bulk deploy with the given prefix and count would create and which of them are taken. The bulk deploy checks again when it creates them.
+            description: List the names a bulk deploy with the given prefix and count would create and which of them are taken, the most deployments a bulk deploy creates, the longest prefix the count allows, and the first free name with the prefix. The bulk deploy checks again when it creates them.
             operationId: bulkDeploymentNameAvailability
             parameters:
                 - in: query
@@ -3068,7 +3099,7 @@ paths:
             summary: Bulk deploy from a preset
     /presets/availability:
         get:
-            description: Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken.
+            description: Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name leaves room for the numbers of the deployments made from it, so its maxLength is a few characters below a deployment's.
             operationId: presetNameAvailability
             parameters:
                 - in: query

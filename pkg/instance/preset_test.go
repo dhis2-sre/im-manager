@@ -126,7 +126,7 @@ func TestNewDeploymentFromPreset(t *testing.T) {
 		deployment, err := service.newDeploymentFromPreset(editTestDeployment(true), "copy", presetTestRequest(nil))
 		require.NoError(t, err)
 
-		err = service.validateNewDeployment(deployment, map[string]*stack.Stack{})
+		_, err = service.validateNewDeployment(deployment, map[string]*stack.Stack{})
 
 		require.NoError(t, err)
 		sidecar := findInstanceByStackName("sidecar", deployment)

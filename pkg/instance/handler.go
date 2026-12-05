@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/dhis2-sre/im-manager/pkg/stack"
@@ -16,8 +17,6 @@ import (
 	"github.com/dhis2-sre/im-manager/pkg/kube"
 	"github.com/dhis2-sre/im-manager/pkg/model"
 	"github.com/gin-gonic/gin"
-	"github.com/gin-gonic/gin/binding"
-	"github.com/go-playground/validator/v10"
 )
 
 func NewHandler(stackService stack.Service, groupService groupServiceHandler, instanceService *Service, deploymentService deploymentService, defaultTTL uint) Handler {
@@ -144,6 +143,8 @@ type SaveDeploymentRequest struct {
 	Description string `json:"description"`
 	Group       string `json:"group" binding:"required"`
 	TTL         uint   `json:"ttl"`
+	// Instances are created with the deployment in one transaction, each validated the way saving an instance validates it, so a refused instance leaves no deployment behind. Without them the deployment is created empty.
+	Instances []SaveInstanceRequest `json:"instances" binding:"omitempty,dive"`
 }
 
 func (h Handler) SaveDeployment(c *gin.Context) {
@@ -151,19 +152,26 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 	//
 	// Save a deployment
 	//
-	// Save a deployment...
+	// Save a deployment, or with instances, the deployment and all its instances in one request: either everything is created or nothing is. The deployment is created, not deployed.
 	//
 	// Security:
 	//	oauth2:
 	//
 	// responses:
-	//	200: Deployment
+	//	201: Deployment
+	//	400: Error
 	//	401: Error
 	//	403: Error
 	//	404: Error
+	//	409: Error
 	//	415: Error
 	var request SaveDeploymentRequest
 	if err := handler.DataBinder(c, &request); err != nil {
+		_ = c.Error(err)
+		return
+	}
+
+	if err := rejectRepeatedStacks(request.Instances); err != nil {
 		_ = c.Error(err)
 		return
 	}
@@ -211,7 +219,17 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 		return
 	}
 
-	err = h.instanceService.SaveDeployment(ctx, deployment)
+	if reason := deploymentNameReason(request.Name, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
+	}
+
+	if len(request.Instances) > 0 {
+		deployment.Instances = newInstances(deployment.Name, group, request.Instances, "")
+		err = h.instanceService.SaveDeployments(ctx, group.Name, []*model.Deployment{deployment})
+	} else {
+		err = h.instanceService.SaveDeployment(ctx, deployment)
+	}
 	if err != nil {
 		_ = c.Error(err)
 		return
@@ -230,6 +248,8 @@ func (h Handler) SaveDeployment(c *gin.Context) {
 type DeploymentNameAvailability struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// MaxLength is the longest name the group allows, so a form can count and cap what is typed.
+	MaxLength int `json:"maxLength"`
 }
 
 func (h Handler) DeploymentNameAvailability(c *gin.Context) {
@@ -237,7 +257,7 @@ func (h Handler) DeploymentNameAvailability(c *gin.Context) {
 	//
 	// Deployment name availability
 	//
-	// Check whether a deployment name is free to use in a group.
+	// Check whether a deployment name is free to use in a group and short enough to deploy there. The longest name depends on the group and is returned as maxLength.
 	//
 	// Security:
 	//	oauth2:
@@ -256,7 +276,7 @@ func (h Handler) PresetNameAvailability(c *gin.Context) {
 	//
 	// Preset name availability
 	//
-	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken.
+	// Check whether a preset name is free to use in a group. Presets and deployments have separate names, so a deployment's name does not make it taken. A preset's name leaves room for the numbers of the deployments made from it, so its maxLength is a few characters below a deployment's.
 	//
 	// Security:
 	//	oauth2:
@@ -304,8 +324,12 @@ func (h Handler) nameAvailability(c *gin.Context, preset bool) {
 		return
 	}
 
-	if v, ok := binding.Validator.Engine().(*validator.Validate); ok && v.Var(request.Name, "dns_rfc1035_label") != nil {
-		c.JSON(http.StatusOK, DeploymentNameAvailability{Reason: "name must be at most 63 characters of lowercase letters, digits and '-', start with a letter and end with a letter or digit"})
+	response := DeploymentNameAvailability{MaxLength: maxDeploymentNameLength(group), Reason: deploymentNameReason(request.Name, group)}
+	if preset {
+		response.MaxLength, response.Reason = maxPresetNameLength(group), presetNameReason(request.Name, group)
+	}
+	if response.Reason != "" {
+		c.JSON(http.StatusOK, response)
 		return
 	}
 
@@ -316,11 +340,13 @@ func (h Handler) nameAvailability(c *gin.Context, preset bool) {
 	}
 
 	if exists {
-		c.JSON(http.StatusOK, DeploymentNameAvailability{Reason: fmt.Sprintf("a %s named %q already exists in group %q", deploymentKind(preset), request.Name, group.Name)})
+		response.Reason = fmt.Sprintf("a %s named %q already exists in group %q", deploymentKind(preset), request.Name, group.Name)
+		c.JSON(http.StatusOK, response)
 		return
 	}
 
-	c.JSON(http.StatusOK, DeploymentNameAvailability{Available: true})
+	response.Available = true
+	c.JSON(http.StatusOK, response)
 }
 
 // MaxBulkDeployments caps how many deployments one bulk deploy creates.
@@ -348,14 +374,10 @@ func bulkDeploymentNames(prefix string, count uint) ([]string, error) {
 	return names, nil
 }
 
-func invalidBulkNamesReason(names []string) string {
-	v, ok := binding.Validator.Engine().(*validator.Validate)
-	if !ok {
-		return ""
-	}
+func invalidBulkNamesReason(names []string, group *model.Group) string {
 	for _, name := range names {
-		if v.Var(name, "dns_rfc1035_label") != nil {
-			return fmt.Sprintf("%q isn't a valid name: names must be at most 63 characters of lowercase letters, digits and '-' and start with a letter", name)
+		if reason := deploymentNameReason(name, group); reason != "" {
+			return fmt.Sprintf("%q isn't a valid name: %s", name, reason)
 		}
 	}
 	return ""
@@ -394,11 +416,6 @@ func (h Handler) BulkDeploy(c *gin.Context) {
 		return
 	}
 
-	if reason := invalidBulkNamesReason(names); reason != "" {
-		_ = c.Error(errdef.NewBadRequest("%s", reason))
-		return
-	}
-
 	if err := rejectRepeatedStacks(request.Instances); err != nil {
 		_ = c.Error(err)
 		return
@@ -408,6 +425,11 @@ func (h Handler) BulkDeploy(c *gin.Context) {
 	group, err := h.groupService.Find(ctx, request.Group)
 	if err != nil {
 		_ = c.Error(err)
+		return
+	}
+
+	if reason := invalidBulkNamesReason(names, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
 		return
 	}
 
@@ -535,14 +557,21 @@ type BulkDeploymentNameAvailability struct {
 	Names  []string `json:"names"`
 	Taken  []string `json:"taken"`
 	Reason string   `json:"reason,omitempty"`
+	// MaxCount is the most deployments one bulk deploy creates.
+	MaxCount uint `json:"maxCount"`
+	// MaxPrefixLength is the longest prefix the group allows for the requested count, so a form can count and cap what is typed.
+	MaxPrefixLength int `json:"maxPrefixLength"`
+	// FirstAvailable is the first of prefix-1 to prefix-maxCount that is a valid name and free in the group, whatever the count, so a client can suggest a numbered name. It is left out when there is none.
+	FirstAvailable string `json:"firstAvailable,omitempty"`
 }
 
+// BulkDeploymentNameAvailability looks up every name a bulk deploy with the prefix could create at once, so the first free one is found whatever the count.
 func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 	// swagger:route GET /deployments/bulk/availability bulkDeploymentNameAvailability
 	//
 	// Bulk deployment name availability
 	//
-	// List the names a bulk deploy with the given prefix and count would create and which of them are taken. The bulk deploy checks again when it creates them.
+	// List the names a bulk deploy with the given prefix and count would create and which of them are taken, the most deployments a bulk deploy creates, the longest prefix the count allows, and the first free name with the prefix. The bulk deploy checks again when it creates them.
 	//
 	// Security:
 	//	oauth2:
@@ -592,18 +621,40 @@ func (h Handler) BulkDeploymentNameAvailability(c *gin.Context) {
 		return
 	}
 
-	if reason := invalidBulkNamesReason(names); reason != "" {
-		c.JSON(http.StatusOK, BulkDeploymentNameAvailability{Names: names, Taken: []string{}, Reason: reason})
-		return
-	}
-
-	taken, err := h.instanceService.TakenDeploymentNames(ctx, group.Name, names)
+	candidates, err := bulkDeploymentNames(request.Prefix, MaxBulkDeployments)
 	if err != nil {
 		_ = c.Error(err)
 		return
 	}
+	candidates = slices.DeleteFunc(candidates, func(name string) bool { return deploymentNameReason(name, group) != "" })
 
-	c.JSON(http.StatusOK, BulkDeploymentNameAvailability{Names: names, Taken: taken})
+	takenCandidates := []string{}
+	if len(candidates) > 0 {
+		takenCandidates, err = h.instanceService.TakenDeploymentNames(ctx, group.Name, candidates)
+		if err != nil {
+			_ = c.Error(err)
+			return
+		}
+	}
+
+	response := BulkDeploymentNameAvailability{
+		Names:           names,
+		Taken:           []string{},
+		Reason:          invalidBulkNamesReason(names, group),
+		MaxCount:        MaxBulkDeployments,
+		MaxPrefixLength: maxBulkPrefixLength(group, request.Count),
+	}
+	if index := slices.IndexFunc(candidates, func(name string) bool { return !slices.Contains(takenCandidates, name) }); index != -1 {
+		response.FirstAvailable = candidates[index]
+	}
+
+	for _, name := range names {
+		if slices.Contains(takenCandidates, name) {
+			response.Taken = append(response.Taken, name)
+		}
+	}
+
+	c.JSON(http.StatusOK, response)
 }
 
 // FindDeploymentById deployment
@@ -661,6 +712,9 @@ type Parameter struct {
 	Value string `json:"value"`
 }
 
+// Parameters are instance parameter values keyed by name.
+//
+// A parameter the stack consumes from another instance is resolved from that instance, so a value sent for one is ignored.
 type Parameters map[string]Parameter
 
 type SaveInstanceRequest struct {
@@ -1474,6 +1528,11 @@ func (h Handler) SavePreset(c *gin.Context) {
 		return
 	}
 
+	if reason := presetNameReason(preset.Name, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
+	}
+
 	if err := h.instanceService.SavePreset(ctx, preset); err != nil {
 		_ = c.Error(err)
 		return
@@ -1556,6 +1615,22 @@ type EditPresetRequest struct {
 	Instances   map[string]EditInstanceRequest `json:"instances"`
 }
 
+// renamedPresetNameReason holds the name a preset ends up with to the preset name limit, but only
+// when the edit renames or moves it, so a preset named before the limit can still be edited.
+func renamedPresetNameReason(preset *model.Deployment, edit PresetEdit) string {
+	name, group := preset.Name, preset.Group
+	if edit.Name != nil {
+		name = *edit.Name
+	}
+	if edit.Group != nil {
+		group = edit.Group
+	}
+	if name == preset.Name && group.Name == preset.GroupName {
+		return ""
+	}
+	return presetNameReason(name, group)
+}
+
 func (h Handler) EditPreset(c *gin.Context) {
 	// swagger:route PATCH /presets/{id} editPreset
 	//
@@ -1613,6 +1688,11 @@ func (h Handler) EditPreset(c *gin.Context) {
 		}
 
 		edit.Group = group
+	}
+
+	if reason := renamedPresetNameReason(preset, edit); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
 	}
 
 	edited, err := h.instanceService.EditPreset(ctx, preset.ID, edit)
@@ -1703,6 +1783,11 @@ func (h Handler) CreateDeploymentFromPreset(c *gin.Context) {
 		return
 	}
 
+	if reason := deploymentNameReason(request.Name, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
+		return
+	}
+
 	deployment, err := h.instanceService.CreateDeploymentFromPreset(c.Request.Context(), preset.ID, request.Name, DeploymentFromPreset{
 		UserID:      user.ID,
 		Group:       group,
@@ -1770,13 +1855,13 @@ func (h Handler) BulkDeployFromPreset(c *gin.Context) {
 		return
 	}
 
-	if reason := invalidBulkNamesReason(names); reason != "" {
-		_ = c.Error(errdef.NewBadRequest("%s", reason))
+	group, ok := h.presetDeploymentGroup(c, preset, user, request.Group)
+	if !ok {
 		return
 	}
 
-	group, ok := h.presetDeploymentGroup(c, preset, user, request.Group)
-	if !ok {
+	if reason := invalidBulkNamesReason(names, group); reason != "" {
+		_ = c.Error(errdef.NewBadRequest("%s", reason))
 		return
 	}
 

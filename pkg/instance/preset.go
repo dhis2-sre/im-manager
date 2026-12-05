@@ -10,8 +10,12 @@ import (
 // SavePreset validates the preset's instances the way SaveDeployments does and creates it with them in one transaction.
 func (s Service) SavePreset(ctx context.Context, preset *model.Deployment) error {
 	stacksByName := map[string]*stack.Stack{}
-	if err := s.validateNewDeployment(preset, stacksByName); err != nil {
+	ignored, err := s.validateNewDeployment(preset, stacksByName)
+	if err != nil {
 		return err
+	}
+	for stackName, names := range ignored {
+		s.logIgnoredConsumedParameters(ctx, stackName, names)
 	}
 
 	return s.instanceRepository.SavePreset(ctx, preset, stacksByName)
@@ -105,6 +109,7 @@ func (s Service) createDeploymentsFromPreset(ctx context.Context, presetId uint,
 	if err != nil {
 		return nil, err
 	}
+	s.logIgnoredConsumedEdits(ctx, request.Instances)
 
 	if err := s.SaveDeployments(ctx, request.Group.Name, deployments); err != nil {
 		return nil, err
