@@ -54,7 +54,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o /app/im-manager -ldflags "-s -w" ./cmd/serve
 RUN CGO_ENABLED=0 go build -o /app/migrate-v3 -ldflags "-s -w" ./cmd/migrate-v3
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk --no-cache -U upgrade \
     && apk add --no-cache postgresql16-client
 COPY --from=build /usr/bin/kubectl /usr/bin/kubectl
